@@ -201,7 +201,7 @@ def get_nobitex_klines(symbol, timeframe, limit=KLINE_LIMIT):
     }).dropna()
     if daily:
         frame["date"] = pd.to_datetime(frame["open_time"], unit="ms", utc=True)
-        frame = frame.set_index("date").resample("7D").agg({
+        frame = frame.set_index("date").resample("W-MON", label="left", closed="left").agg({
             "open_time": "first", "open": "first", "high": "max", "low": "min",
             "close": "last", "volume": "sum",
         }).dropna().reset_index(drop=True)
@@ -753,7 +753,7 @@ def klines(asset: str, timeframe: str = Query(default="1h"), limit: int = Query(
         }
     except Exception as error:
         logger.exception("Candle data unavailable for %s %s", asset, timeframe)
-        raise HTTPException(status_code=503, detail="Closed Binance candles unavailable")
+        raise HTTPException(status_code=503, detail="Closed candles unavailable for the selected provider mode")
 
 
 
@@ -1022,6 +1022,7 @@ def provider_health():
                 get_binance_price(ASSETS[asset]["binance"])
             else:
                 get_nobitex_price(ASSETS[asset]["nobitex"])
+                get_nobitex_usdt_rate()
             return {"asset": asset, "available": True}
         except Exception as error:
             return {"asset": asset, "available": False, "error": str(error)}
@@ -1083,11 +1084,13 @@ def signals(timeframe: str = Query(default="1h"), provider_mode: str = Query(def
     def analyze_one(asset):
         try:
             result = analyze_market(asset, timeframe, include_ml=False, provider_mode=provider_mode)
+            live_market = get_market_data(asset, provider_mode)
             return {
                 "asset": asset,
                 "timeframe": timeframe,
                 "decision": result["decision"],
-                "price": result["market"]["price"],
+                "price": live_market["price"],
+                "provider": live_market["provider"],
                 "risk_management": result["risk_management"],
                 "provider": result["provider"],
                 "status": "available",
