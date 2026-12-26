@@ -925,6 +925,25 @@ async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').v
 async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);}
 let livePricePollBusy=false;
 let livePriceLastSuccess=0;
+function updateLiveChart(q){
+ if($('asset').value!==q.asset||!candleData.length)return;
+ const seconds={'5m':300,'15m':900,'1h':3600,'4h':14400,'1d':86400,'1w':604800}[$('tf').value]||3600;
+ const bucket=Math.floor(q.timestamp/seconds)*seconds;
+ let last=candleData[candleData.length-1];
+ if(last.time>bucket)return;
+ if(last.time<bucket){
+  const open=Number(last.close);
+  last={time:bucket,open,high:Math.max(open,q.price),low:Math.min(open,q.price),close:q.price,volume:0};
+  candleData.push(last);
+  if(candleData.length>250)candleData.shift();
+ }else{
+  last.high=Math.max(Number(last.high),q.price);
+  last.low=Math.min(Number(last.low),q.price);
+  last.close=q.price;
+ }
+ $('chartSub').textContent='قیمت زنده '+fmt(q.price)+' · '+q.provider+' · کندل در حال تشکیل';
+ drawChart();
+}
 async function refreshLivePrices(){
  if(livePricePollBusy)return;
  livePricePollBusy=true;
@@ -942,6 +961,7 @@ async function refreshLivePrices(){
   for(const result of results){
    if(result.status!=='fulfilled')continue;
    const q=result.value;successes++;
+   updateLiveChart(q);
    const el=document.querySelector('[data-live-price="'+q.asset+'"]');
    if(el)el.textContent=fmt(q.price);
    if($('asset').value===q.asset){
