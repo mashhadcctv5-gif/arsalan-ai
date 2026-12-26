@@ -750,8 +750,8 @@ function drawChart(marker,risk){
      ctx.setLineDash([6,4]);ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r+3,yy);ctx.stroke();ctx.setLineDash([]);
      ctx.font='bold 11px Tahoma';ctx.fillText('T'+(i+1)+' '+fmt(price),w-pad.r+7,yy-5);
    }else{
-     const xx=w-pad.r-7;ctx.beginPath();ctx.arc(xx,yy,5.5,0,Math.PI*2);ctx.fill();
-     ctx.font='bold 11px Tahoma';ctx.fillText('T'+(i+1),xx-24,yy-9);
+     const xx=w-pad.r-3;ctx.beginPath();ctx.arc(xx,yy,2.8,0,Math.PI*2);ctx.fill();
+     ctx.font='10px Tahoma';ctx.fillText('T'+(i+1),xx-19,yy-5);
    }
  });
  if(marker&&marker.show){const v=data[data.length-1],x=pad.l+(data.length-.5)*step,yy=marker.signal==='LONG'?y(v.low)-16:y(v.high)+16;ctx.fillStyle=marker.signal==='LONG'?'#36d399':'#fb7185';ctx.beginPath();ctx.arc(x,yy,7,0,Math.PI*2);ctx.fill();ctx.font='bold 12px Tahoma';ctx.fillText(marker.signal==='LONG'?'▲ LONG':'▼ SHORT',Math.max(8,x-65),marker.signal==='LONG'?yy-12:yy+22)}
@@ -787,7 +787,7 @@ async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').val
 $('tf').addEventListener('change',refreshAll);$('asset').addEventListener('change',refreshChart);
 const chart=$('priceChart');
 chart.addEventListener('pointerdown',e=>{dragStart={x:e.clientX,offset:chartOffset};chart.setPointerCapture(e.pointerId);chart.style.cursor='grabbing'});
-chart.addEventListener('pointermove',e=>{if(!dragStart)return;const delta=dragStart.x-e.clientX;const step=chart.clientWidth/chartWindow;chartOffset=Math.max(0,Math.min(Math.max(0,candleData.length-chartWindow),Math.round(dragStart.offset+delta/Math.max(1,step))));drawChart()});
+chart.addEventListener('pointermove',e=>{if(!dragStart)return;const delta=e.clientX-dragStart.x;const step=chart.clientWidth/chartWindow;chartOffset=Math.max(0,Math.min(Math.max(0,candleData.length-chartWindow),Math.round(dragStart.offset+delta/Math.max(1,step))));drawChart()});
 function endChartDrag(){dragStart=null;chart.style.cursor='grab'}
 chart.addEventListener('pointerup',endChartDrag);chart.addEventListener('pointercancel',endChartDrag);
 chart.addEventListener('wheel',e=>{e.preventDefault();const factor=e.deltaY>0?1.15:0.87;chartWindow=Math.max(25,Math.min(250,Math.round(chartWindow*factor)));chartOffset=Math.min(chartOffset,Math.max(0,candleData.length-chartWindow));drawChart()},{passive:false});
