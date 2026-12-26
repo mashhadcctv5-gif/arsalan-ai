@@ -922,7 +922,7 @@ async function loadChart(tf,requestId){
 }
 function selectAsset(a){$('asset').value=a;refreshChart()}
 async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').value;try{await loadChart(tf,requestId)}catch(e){if(requestId!==viewRequestId)return;$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
-async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);}
+let timeframeRefreshTimer=null;\nfunction scheduleTimeframeRefresh(){if(timeframeRefreshTimer)clearTimeout(timeframeRefreshTimer);const seconds={'5m':300,'15m':900,'1h':3600,'4h':14400,'1d':86400,'1w':604800}[$('tf').value]||3600;$('updated').textContent='به‌روزرسانی بعدی تحلیل و تارگت‌ها: '+Math.ceil(seconds/60)+' دقیقه دیگر';timeframeRefreshTimer=setTimeout(async()=>{await refreshAll();},seconds*1000);}\nasync function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);scheduleTimeframeRefresh();}
 let livePricePollBusy=false;
 let livePriceLastSuccess=0;
 function updateLiveChart(q){
@@ -1040,7 +1040,7 @@ function toggleChartFullscreen(){
 fullscreenButton.addEventListener('click',toggleChartFullscreen);
 
 chart.addEventListener('wheel',e=>{e.preventDefault();setChartZoom(chartWindow*(e.deltaY>0?1.15:0.87),Math.max(0,Math.min(1,(e.clientX-chart.getBoundingClientRect().left)/Math.max(1,chart.clientWidth))))},{passive:false});
-window.addEventListener('resize',()=>drawChart());refreshAll();refreshLivePrices();setInterval(refreshLivePrices,5000);setInterval(refreshAll,60000);
+window.addEventListener('resize',()=>drawChart());refreshAll();refreshLivePrices();setInterval(refreshLivePrices,5000);
 </script></body></html>
 """
 
