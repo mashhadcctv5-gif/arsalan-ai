@@ -705,6 +705,7 @@ button{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap}
 .chartbox{margin-top:16px}.charthead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
 canvas{width:100%;height:380px;display:block;margin-top:12px;background:#0b1628;border-radius:10px;touch-action:none;cursor:grab}
 .chartbox:fullscreen{width:100vw;height:100dvh;margin:0;border:0;border-radius:0;padding:16px;display:flex;flex-direction:column;background:#09111f;overflow:auto}
+.chartbox.chart-fullscreen-fallback{position:fixed;inset:0;z-index:9999;width:100vw;height:100dvh;margin:0;border:0;border-radius:0;padding:16px;display:flex;flex-direction:column;background:#09111f;overflow:auto}
 .chartbox:fullscreen canvas{height:auto;min-height:0;flex:1;margin-top:12px}
 .chartbox:fullscreen #chartNote{padding-top:8px}
 @media(max-width:600px){.chartbox:fullscreen{padding:10px}.chartbox:fullscreen .charthead{gap:8px}}
@@ -802,6 +803,7 @@ async function loadSignals(tf,requestId){
      '<div class="meta"><span>تارگت یک</span><b class="target-value">'+value(targets[0])+'</b></div>'+
      '<div class="meta"><span>استاپ</span><b class="stop-value">'+value(risk.stop_loss)+'</b></div>'+
      '<div class="meta"><span>تارگت دو</span><b class="target-value">'+value(targets[1])+'</b></div>'+
+     '<div class="meta"><span>تارگت سه</span><b class="target-value">'+value(targets[2])+'</b></div>'+
      '<div class="meta"><span>هدف نهایی</span><b class="target-value">'+value(targets[3])+'</b></div>'+
      '<div class="meta"><span>وضعیت سطوح</span><b>'+(risk.status==='confirmed'?'تأییدشده':risk.status==='preview'?'احتمالی':'ناموجود')+'</b></div>'+
    '</article>';
@@ -878,20 +880,13 @@ $('zoomIn').addEventListener('click',()=>setChartZoom(chartWindow/1.35));
 $('zoomOut').addEventListener('click',()=>setChartZoom(chartWindow*1.35));
 $('zoomReset').addEventListener('click',()=>{chartWindow=Math.min(100,candleData.length||100);chartOffset=0;drawChart()});
 const fullscreenButton=$('fullscreenToggle');
-async function toggleChartFullscreen(){
+function toggleChartFullscreen(){
  const box=document.querySelector('.chartbox');
- try{
-   if(document.fullscreenElement){await document.exitFullscreen()}
-   else if(box.requestFullscreen){await box.requestFullscreen()}
-   else {box.classList.toggle('chart-fullscreen-fallback')}
- }catch(error){$('chartNote').textContent='تمام‌صفحه در این مرورگر در دسترس نیست.'}
-}
-fullscreenButton.addEventListener('click',toggleChartFullscreen);
-document.addEventListener('fullscreenchange',()=>{
- const active=document.fullscreenElement===document.querySelector('.chartbox');
+ const active=box.classList.toggle('chart-fullscreen-fallback');
  fullscreenButton.textContent=active?'خروج از تمام‌صفحه':'تمام‌صفحه';
  setTimeout(()=>drawChart(),80);
-});
+}
+fullscreenButton.addEventListener('click',toggleChartFullscreen);
 
 chart.addEventListener('wheel',e=>{e.preventDefault();setChartZoom(chartWindow*(e.deltaY>0?1.15:0.87),Math.max(0,Math.min(1,(e.clientX-chart.getBoundingClientRect().left)/Math.max(1,chart.clientWidth))))},{passive:false});
 window.addEventListener('resize',()=>drawChart());refreshAll();setInterval(refreshAll,60000);
