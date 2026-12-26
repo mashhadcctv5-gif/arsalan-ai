@@ -10,7 +10,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ProgressBar
-import android.widget.Toast
 
 class MainActivity : Activity() {
     private lateinit var webView: WebView
@@ -38,7 +37,7 @@ class MainActivity : Activity() {
                     return url.scheme != "https" || url.host != "arslan-server-production.up.railway.app"
                 }
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    progress.setVisibility(View.GONE)
+                    progress.animate().alpha(0f).setDuration(150).start()
                 }
             }
             webChromeClient = WebChromeClient()
