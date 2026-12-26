@@ -693,7 +693,7 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;bor
 <section class="card" style="margin-top:14px"><h3>فهرست همه سیگنال‌ها</h3><div class="muted">سیگنال‌های ضعیف و WAIT در این فهرست باقی می‌مانند و روی نمودار علامت نمی‌خورند.</div><div id="rows" class="empty">در انتظار داده</div></section>
 <div class="muted" style="margin-top:14px" id="updated"></div></main>
 <script>
-const $=id=>document.getElementById(id);let candleData=[];
+const $=id=>document.getElementById(id);let candleData=[];let viewRequestId=0;
 function fmt(v){return Number(v).toLocaleString('en-US',{maximumFractionDigits:6})}
 function drawChart(marker){
  const c=$('priceChart'),ctx=c.getContext('2d'),dpr=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
@@ -708,18 +708,18 @@ function drawChart(marker){
  if(marker&&marker.show){const v=data[data.length-1],x=pad.l+(data.length-.5)*step,yy=marker.signal==='LONG'?y(v.low)-16:y(v.high)+16;ctx.fillStyle=marker.signal==='LONG'?'#36d399':'#fb7185';ctx.beginPath();ctx.arc(x,yy,7,0,Math.PI*2);ctx.fill();ctx.font='bold 12px Tahoma';ctx.fillText(marker.signal==='LONG'?'▲ LONG':'▼ SHORT',Math.max(8,x-65),marker.signal==='LONG'?yy-12:yy+22)}
  const last=data[data.length-1];ctx.fillStyle='#dbeafe';ctx.fillText('آخرین قیمت: '+fmt(last.close),pad.l, h-6);
 }
-async function loadSignals(){
- const tf=$('tf').value;const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf));if(!r.ok)throw Error('سیگنال‌ها: HTTP '+r.status);const data=await r.json(),list=data.signals||[];
+async function loadSignals(tf,requestId){
+ const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf));if(!r.ok)throw Error('سیگنال‌ها: HTTP '+r.status);const data=await r.json();if(requestId!==viewRequestId)return;const list=data.signals||[];
  $('cards').innerHTML=list.map(x=>{const d=x.decision||{},sig=d.signal||'UNAVAILABLE',cl=['LONG','SHORT','WAIT'].includes(sig)?sig:'WAIT';return '<article class="card cardbutton '+(x.asset===$('asset').value?'active':'')+'" data-asset="'+x.asset+'" onclick="selectAsset(this.dataset.asset)"><div class="meta"><span>'+x.asset+'</span><span class="badge">'+tf+'</span></div><div class="signal '+cl+'">'+sig+'</div><div class="meta"><span>قیمت</span><b>'+(x.price==null?'—':fmt(x.price))+'</b></div><div class="meta"><span>قدرت تکنیکال</span><b>'+(d.confidence==null?'—':d.confidence+'/100')+'</b></div><div class="meta"><span>توافق تایم‌فریم</span><b>'+(d.higher_timeframe_agreement==null?'—':Math.round(d.higher_timeframe_agreement*100)+'٪')+'</b></div></article>'}).join('');
  $('rows').innerHTML='<table><thead><tr><th>دارایی</th><th>تایم‌فریم</th><th>سیگنال</th><th>امتیاز</th><th>توافق بالاتر</th><th>وضعیت</th></tr></thead><tbody>'+list.map(x=>{const d=x.decision||{};return '<tr><td>'+x.asset+'</td><td>'+tf+'</td><td class="'+(d.signal||'WAIT')+'">'+(d.signal||'—')+'</td><td>'+(d.score??'—')+'</td><td>'+(d.higher_timeframe_agreement==null?'—':Math.round(d.higher_timeframe_agreement*100)+'٪')+'</td><td>'+(x.status==='available'?'آماده':'ناموجود')+'</td></tr>'}).join('')+'</tbody></table>';
  $('updated').textContent='آخرین به‌روزرسانی: '+new Date().toLocaleString('fa-IR');
 }
-async function loadChart(){
- const asset=$('asset').value,tf=$('tf').value;$('chartTitle').textContent='نمودار '+asset+' · '+tf;
+async function loadChart(tf,requestId){
+ const asset=$('asset').value;$('chartTitle').textContent='نمودار '+asset+' · '+tf;
  $('markerState').textContent='در حال ارزیابی سیگنال قوی';
  const [kr,ar]=await Promise.all([fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'),fetch('/v1/analysis/'+asset+'?timeframe='+tf)]);
  if(!kr.ok)throw Error('کندل‌ها: HTTP '+kr.status);if(!ar.ok)throw Error('تحلیل: HTTP '+ar.status);
- const kd=await kr.json(),a=await ar.json();candleData=kd.candles||[];
+ const kd=await kr.json(),a=await ar.json();if(requestId!==viewRequestId)return;candleData=kd.candles||[];
  const d=a.decision||{},ml=a.ml_analysis||{};
  const strong=['LONG','SHORT'].includes(d.signal)&&Number(d.confidence)>=75&&Number(d.higher_timeframe_agreement)>=0.5&&d.decision_basis==='technical_and_ml_agreement'&&ml.status==='trained'&&Number(ml.model_agreement)>=0.67;
  const marker={show:strong,signal:d.signal};
@@ -730,8 +730,8 @@ async function loadChart(){
  drawChart(marker);
 }
 function selectAsset(a){$('asset').value=a;refreshChart()}
-async function refreshChart(){try{await loadChart()}catch(e){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
-async function refreshAll(){try{await loadSignals();await loadChart()}catch(e){$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}}
+async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').value;try{await loadChart(tf,requestId)}catch(e){if(requestId!==viewRequestId)return;$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
+async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);}
 $('tf').addEventListener('change',refreshAll);$('asset').addEventListener('change',refreshChart);
 window.addEventListener('resize',()=>drawChart(null));refreshAll();setInterval(refreshAll,60000);
 </script></body></html>
