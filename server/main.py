@@ -11,6 +11,7 @@ from ml_engine import analyze_with_ml
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 
 # ==========================================
 # ARSALAN AI - CORE ENGINE
@@ -469,6 +470,57 @@ def analyze_market(asset, timeframe):
 # ==========================================
 # API ROUTES
 # ==========================================
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard():
+    return """
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ARSALAN AI | داشبورد</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e5edf8;font-family:Tahoma,Arial,sans-serif}
+main{max-width:1100px;margin:auto;padding:22px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:23px;margin:4px 0}.muted{color:#91a2ba;font-size:13px}
+select,button{background:#172338;color:#e5edf8;border:1px solid #30425d;border-radius:9px;padding:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:18px}
+.card{background:#111d30;border:1px solid #263852;border-radius:14px;padding:15px}
+.signal{font-size:23px;font-weight:bold;margin:10px 0}.LONG{color:#36d399}.SHORT{color:#fb7185}.WAIT{color:#fbbf24}
+.meta{display:flex;justify-content:space-between;margin-top:9px;color:#a8b7cc;font-size:13px}
+#chartSignals{margin-top:22px}.empty{padding:18px;text-align:center;color:#91a2ba}
+table{width:100%;border-collapse:collapse}td,th{padding:12px;border-bottom:1px solid #263852;text-align:right;font-size:13px}
+.badge{border-radius:20px;padding:5px 9px;background:#1d2b42}
+</style></head>
+<body><main>
+<header><div><h1>ARSALAN AI</h1><div class="muted">پنل سیگنال‌ها · نمایش سیگنال‌های قوی روی چارت در مرحله بعد</div></div>
+<div><select id="tf"><option>5m</option><option>15m</option><option selected>1h</option><option>4h</option><option>1d</option><option>1w</option></select> <button onclick="loadSignals()">به‌روزرسانی</button></div></header>
+<section class="grid" id="cards"><div class="card empty">در حال دریافت سیگنال‌ها...</div></section>
+<section class="card" id="chartSignals"><h3>سیگنال‌های قابل مشاهده</h3><div class="muted">همه سیگنال‌ها اینجا فهرست می‌شوند؛ فعلاً هیچ درصد احتمال برد تأییدنشده‌ای نمایش داده نمی‌شود.</div><div id="rows" class="empty">در انتظار داده</div></section>
+<div class="muted" style="margin-top:16px" id="updated"></div>
+</main><script>
+async function loadSignals(){
+ const cards=document.getElementById('cards'),rows=document.getElementById('rows');
+ cards.innerHTML='<div class="card empty">در حال دریافت...</div>';
+ try{
+  const tf=document.getElementById('tf').value;
+  const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf));
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  const data=await r.json(); const list=data.signals||[];
+  cards.innerHTML=list.map(x=>{
+   const d=x.decision||{},sig=d.signal||'UNAVAILABLE';
+   const cls=['LONG','SHORT','WAIT'].includes(sig)?sig:'WAIT';
+   return '<article class="card"><div class="meta"><span>'+x.asset+'</span><span class="badge">'+tf+'</span></div><div class="signal '+cls+'">'+sig+'</div><div class="meta"><span>قیمت</span><b>'+ (x.price==null?'—':Number(x.price).toLocaleString())+'</b></div><div class="meta"><span>امتیاز</span><b>'+ (d.score??'—')+'</b></div><div class="meta"><span>توافق تایم‌فریم</span><b>'+ (d.higher_timeframe_agreement==null?'نامشخص':Math.round(d.higher_timeframe_agreement*100)+'٪')+'</b></div><div class="meta"><span>مبنای تصمیم</span><b>'+ (d.decision_basis||'تحلیل تکنیکال')+'</b></div></article>';
+  }).join('')||'<div class="card empty">سیگنالی موجود نیست</div>';
+  rows.innerHTML='<table><thead><tr><th>دارایی</th><th>سیگنال</th><th>قیمت</th><th>وضعیت</th></tr></thead><tbody>'+list.map(x=>'<tr><td>'+x.asset+'</td><td class="'+((x.decision||{}).signal||'WAIT')+'">'+((x.decision||{}).signal||'—')+'</td><td>'+(x.price==null?'—':Number(x.price).toLocaleString())+'</td><td>'+(x.status||'—')+'</td></tr>').join('')+'</tbody></table>';
+  document.getElementById('updated').textContent='آخرین به‌روزرسانی: '+new Date().toLocaleString('fa-IR');
+ }catch(e){cards.innerHTML='<div class="card empty">خطا در دریافت سیگنال‌ها: '+e.message+'</div>';rows.textContent='سرویس سیگنال در دسترس نیست.'}
+}
+loadSignals();setInterval(loadSignals,60000);
+</script></body></html>
+"""
+
 
 @app.get("/")
 def root():
