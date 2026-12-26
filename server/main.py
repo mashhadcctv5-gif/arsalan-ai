@@ -769,6 +769,9 @@ main{max-width:1180px;margin:auto;padding:18px}header{display:flex;justify-conte
 h1{font-size:23px;margin:4px 0}.muted{color:#91a2ba;font-size:12px}
 select,button{background:#172338;color:#e5edf8;border:1px solid #30425d;border-radius:9px;padding:10px}
 button{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap}
+.provider-switch{display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border:1px solid #30425d;border-radius:9px;background:#111d30;font-size:12px}
+.provider-switch input{accent-color:#36d399;width:15px;height:15px}.provider-lamp{width:9px;height:9px;border-radius:50%;display:inline-block;background:#64748b;box-shadow:0 0 0 2px #263852}
+.provider-lamp.on{background:#36d399;box-shadow:0 0 9px #36d399}.provider-lamp.off{background:#fb7185;box-shadow:0 0 8px #fb7185}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:16px}
 .card{background:#111d30;border:1px solid #263852;border-radius:13px;padding:14px}
 .signal{font-size:22px;font-weight:bold;margin:8px 0}.LONG{color:#36d399}.SHORT{color:#fb7185}.WAIT{color:#fbbf24}
@@ -788,14 +791,20 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;bor
 @media(max-width:600px){main{padding:12px}canvas{height:300px}}
 </style></head><body><main>
 <header><div><h1>ARSALAN AI</h1><div class="muted">سامانه تحلیل چندبازه‌ای و پایش سیگنال‌ها</div></div>
-<div class="toolbar"><select id="tf"><option>5m</option><option>15m</option><option selected>1h</option><option>4h</option><option>1d</option><option>1w</option></select><button onclick="refreshAll()">به‌روزرسانی</button></div></header>
+<div class="toolbar"><label class="provider-switch"><input id="binanceToggle" type="checkbox" checked><span id="binanceLamp" class="provider-lamp"></span>بایننس</label><label class="provider-switch"><input id="nobitexToggle" type="checkbox"><span id="nobitexLamp" class="provider-lamp"></span>نوبیتکس</label><select id="tf"><option>5m</option><option>15m</option><option selected>1h</option><option>4h</option><option>1d</option><option>1w</option></select><button onclick="refreshAll()">به‌روزرسانی</button></div></header>
 <section class="grid" id="cards"><div class="card empty">در حال دریافت سیگنال‌ها...</div></section>
 <section class="card chartbox"><div class="charthead"><div><b id="chartTitle">نمودار BTC</b><div class="muted" id="chartSub">کندل‌های بسته‌شده Binance</div></div><div class="toolbar"><select id="asset"><option>BTC</option><option>DOGE</option><option>ZEC</option><option>PEPE</option></select><button id="zoomIn" type="button" aria-label="بزرگ‌نمایی">＋</button><button id="zoomOut" type="button" aria-label="کوچک‌نمایی">－</button><button id="zoomReset" type="button">نمای کامل</button><button id="fullscreenToggle" type="button">تمام‌صفحه</button><span class="badge" id="markerState">در حال بررسی قدرت سیگنال</span></div></div>
 <canvas id="priceChart" width="1100" height="380"></canvas><div class="muted" id="chartNote">علامت روی نمودار فقط برای سیگنال قوی و هم‌جهت با مدل هوش مصنوعی نمایش داده می‌شود.</div></section>
 <section class="card" style="margin-top:14px"><h3>فهرست همه سیگنال‌ها</h3><div class="muted">سیگنال‌های ضعیف و WAIT در این فهرست باقی می‌مانند و روی نمودار علامت نمی‌خورند.</div><div id="rows" class="empty">در انتظار داده</div></section>
 <div class="muted" style="margin-top:14px" id="updated"></div></main>
 <script>
-const $=id=>document.getElementById(id);let candleData=[];let btcLineData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;const activePointers=new Map();let pinchState=null;
+const $=id=>document.getElementById(id);
+let providerMode='binance';
+function selectedProviderMode(){const b=$('binanceToggle').checked,n=$('nobitexToggle').checked;if(b&&n)return 'combined';if(n)return 'nobitex';return 'binance'}
+function providerQuery(){return '&providers='+encodeURIComponent(providerMode)}
+function syncProviderMode(){if(!$('binanceToggle').checked&&!$('nobitexToggle').checked){$('binanceToggle').checked=true}providerMode=selectedProviderMode();localStorage.setItem('arslanProviderMode',providerMode);refreshAll()}
+async function refreshProviderHealth(){try{const r=await fetch('/v1/providers/health');if(!r.ok)throw Error('health');const h=await r.json();$('binanceLamp').className='provider-lamp '+(h.binance?.available?'on':'off');$('nobitexLamp').className='provider-lamp '+(h.nobitex?.available?'on':'off');$('binanceLamp').title=h.binance?.available?'متصل':'قطع یا ناقص';$('nobitexLamp').title=h.nobitex?.available?'متصل':'قطع یا ناقص'}catch(e){$('binanceLamp').className='provider-lamp off';$('nobitexLamp').className='provider-lamp off'}}
+let candleData=[];let btcLineData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;const activePointers=new Map();let pinchState=null;
 function fmt(v){const n=Number(v);if(!Number.isFinite(n))return '—';if(n===0)return '0';const decimals=Math.max(0,Math.min(20,11-Math.floor(Math.log10(Math.abs(n)))));return n.toFixed(decimals).replace(/(\.\d*?[1-9])0+$|\.0+$/,'$1')}
 function drawChart(marker,risk){
  if(arguments.length>0){lastMarker=marker;lastRisk=risk}
@@ -863,7 +872,7 @@ function drawChart(marker,risk){
  const last=data[data.length-1];ctx.fillStyle='#dbeafe';ctx.fillText('آخرین قیمت: '+fmt(last.close),pad.l, h-6);
 }
 async function loadSignals(tf,requestId){
- const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf));if(!r.ok)throw Error('سیگنال‌ها: HTTP '+r.status);const data=await r.json();if(requestId!==viewRequestId)return;const list=data.signals||[];
+ const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf)+providerQuery());if(!r.ok)throw Error('سیگنال‌ها: HTTP '+r.status);const data=await r.json();if(requestId!==viewRequestId)return;const list=data.signals||[];
  $('cards').innerHTML=list.map(x=>{
    const d=x.decision||{},risk=x.risk_management||{},targets=Array.isArray(risk.targets)?risk.targets:[];
    const sig=d.signal||'UNAVAILABLE',cl=['LONG','SHORT','WAIT'].includes(sig)?sig:'WAIT';
@@ -887,8 +896,8 @@ async function loadSignals(tf,requestId){
 async function loadChart(tf,requestId){
  const asset=$('asset').value;$('chartTitle').textContent='نمودار '+asset+' · '+tf;
  $('markerState').textContent='در حال ارزیابی سیگنال قوی';
- const requests=[fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'),fetch('/v1/analysis/'+asset+'?timeframe='+tf)];
- if(asset!=='BTC')requests.push(fetch('/v1/klines/BTC?timeframe='+tf+'&limit=250'));
+ const requests=[fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'+providerQuery()),fetch('/v1/analysis/'+asset+'?timeframe='+tf+providerQuery())];
+ if(asset!=='BTC')requests.push(fetch('/v1/klines/BTC?timeframe='+tf+'&limit=250'+providerQuery()));
  const responses=await Promise.all(requests);const [kr,ar,br]=responses;
  if(!kr.ok)throw Error('کندل‌ها: HTTP '+kr.status);if(!ar.ok)throw Error('تحلیل: HTTP '+ar.status);
  if(br&&!br.ok)throw Error('داده نمودار BTC: HTTP '+br.status);
@@ -898,14 +907,19 @@ async function loadChart(tf,requestId){
  const marker={show:strong,signal:d.signal};
  $('markerState').textContent=strong?'سیگنال تأیید شد · چهار تارگت به شکل خط':'تارگت‌های احتمالی · چهار نقطه رنگی';
  $('markerState').className='badge '+(strong?'strong':'weak');
- $('chartSub').textContent='قیمت '+fmt(candleData[candleData.length-1]?.close||0)+' · داده بسته‌شده Binance';
- $('chartNote').textContent=(asset!=='BTC'?'خط کم‌رنگ BTC روند نسبی بیت‌کوین را نشان می‌دهد و مقیاس قیمت جداگانه ندارد. ':'')+(strong?'سیگنال '+d.signal+' تأیید شد؛ چهار تارگت فعال به‌صورت خطوط افقی نمایش داده می‌شوند.':'چهار سطح تارگت احتمالی به‌صورت نقطه رنگی نمایش داده می‌شوند؛ با تأیید سیگنال قوی به خط افقی تبدیل خواهند شد.');
+ $('chartSub').textContent='قیمت '+fmt(candleData[candleData.length-1]?.close||0)+' · منبع '+kd.provider;
+ $('chartNote').textContent='منبع داده: '+kd.provider+'. '+(kd.provider_errors?.length?'یک منبع در دسترس نبود؛ داده منبع فعال استفاده شد. ':'')+(asset!=='BTC'?'خط کم‌رنگ BTC روند نسبی بیت‌کوین را نشان می‌دهد و مقیاس قیمت جداگانه ندارد. ':'')+(strong?'سیگنال '+d.signal+' تأیید شد؛ چهار تارگت فعال به‌صورت خطوط افقی نمایش داده می‌شوند.':'چهار سطح تارگت احتمالی به‌صورت نقطه رنگی نمایش داده می‌شوند؛ با تأیید سیگنال قوی به خط افقی تبدیل خواهند شد.');
  drawChart(marker,risk);
 }
 function selectAsset(a){$('asset').value=a;refreshChart()}
 async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').value;try{await loadChart(tf,requestId)}catch(e){if(requestId!==viewRequestId)return;$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
 async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);}
 $('tf').addEventListener('change',refreshAll);$('asset').addEventListener('change',refreshChart);
+const savedProviderMode=localStorage.getItem('arslanProviderMode')||'binance';
+$('binanceToggle').checked=savedProviderMode!=='nobitex';$('nobitexToggle').checked=savedProviderMode!=='binance';
+providerMode=selectedProviderMode();
+$('binanceToggle').addEventListener('change',syncProviderMode);$('nobitexToggle').addEventListener('change',syncProviderMode);
+refreshProviderHealth();setInterval(refreshProviderHealth,30000);
 const chart=$('priceChart');
 function setChartZoom(next,anchor=0.5){
  const previous=chartWindow;chartWindow=Math.max(15,Math.min(250,Math.round(next)));
