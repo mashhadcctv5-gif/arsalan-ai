@@ -37,7 +37,7 @@ class MainActivity : Activity() {
                     return url.scheme != "https" || url.host != "arslan-server-production.up.railway.app"
                 }
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    progress.setVisibility(View.GONE)
+                    root.removeView(progress)
                 }
             }
             webChromeClient = WebChromeClient()
