@@ -7,6 +7,8 @@ import requests
 import numpy as np
 import pandas as pd
 
+from ml_engine import analyze_with_ml
+
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -391,6 +393,26 @@ def analyze_market(asset, timeframe):
             })
 
         decision = combine_timeframe_signals(base_decision, timeframe_context)
+
+        # ML uses a longer, closed-candle history and a chronological holdout.
+        ml_frame = get_binance_klines(symbol, timeframe, limit=1000)
+        ml_result = analyze_with_ml(asset, timeframe, ml_frame)
+
+        technical_signal = decision["signal"]
+        if ml_result.get("status") == "trained":
+            ml_signal = ml_result["signal"]
+            if technical_signal in ("LONG", "SHORT") and technical_signal == ml_signal:
+                decision["decision_basis"] = "technical_and_ml_agreement"
+            else:
+                decision["signal"] = "WAIT"
+                decision["decision_basis"] = "technical_ml_disagreement_or_no_direction"
+            decision["technical_signal"] = technical_signal
+            decision["ml_signal"] = ml_signal
+        else:
+            decision["decision_basis"] = "technical_fallback_ml_unavailable"
+            decision["technical_signal"] = technical_signal
+            decision["ml_status"] = ml_result.get("status")
+
         risk = calculate_risk(indicators, decision["signal"])
 
         with state_lock:
@@ -419,6 +441,7 @@ def analyze_market(asset, timeframe):
                 "ATR": indicators["atr"],
             },
             "decision": decision,
+            "ml_analysis": ml_result,
             "base_timeframe_decision": base_decision,
             "higher_timeframes": timeframe_context,
             "risk_management": risk,
@@ -430,6 +453,7 @@ def analyze_market(asset, timeframe):
             },
             "data_status": "valid",
             "provider_note": "Historical analysis currently requires Binance candles; Nobitex is used as live-price backup only.",
+            "ml_note": "Three classifiers use a chronological holdout; vote agreement is not a win probability.",
         }
 
     except Exception as error:
@@ -502,6 +526,27 @@ def analysis(asset: str, timeframe: str = Query(default="1h")):
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
     return analyze_market(asset, timeframe)
 
+
+@app.get("/v1/ml/{asset}")
+def ml_analysis(asset: str, timeframe: str = Query(default="1h"), refresh: bool = Query(default=False)):
+    asset = asset.upper()
+    if asset not in ASSETS:
+        raise HTTPException(status_code=404, detail="Unsupported asset")
+    if timeframe not in TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="Unsupported timeframe")
+    try:
+        frame = get_binance_klines(ASSETS[asset]["binance"], timeframe, limit=1000)
+        return {
+            "system": "ARSALAN AI",
+            "version": VERSION,
+            "asset": asset,
+            "timeframe": timeframe,
+            "provider": "Binance",
+            "ml_analysis": analyze_with_ml(asset, timeframe, frame, force_refresh=refresh),
+        }
+    except Exception as error:
+        logger.exception("ML analysis failed for %s %s", asset, timeframe)
+        raise HTTPException(status_code=503, detail="ML analysis unavailable")
 
 @app.get("/v1/signals")
 def signals(timeframe: str = Query(default="1h")):
