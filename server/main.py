@@ -355,10 +355,10 @@ def calculate_risk(indicators, signal):
 
     if signal == "LONG":
         stop_loss = price - (atr * 1.5)
-        targets = [price + atr * 2, price + atr * 3, price + atr * 4]
+        targets = [price + atr * multiple for multiple in (2, 3, 4, 5)]
     elif signal == "SHORT":
         stop_loss = price + (atr * 1.5)
-        targets = [price - atr * 2, price - atr * 3, price - atr * 4]
+        targets = [price - atr * multiple for multiple in (2, 3, 4, 5)]
     else:
         return {"entry": None, "stop_loss": None, "targets": []}
 
@@ -414,7 +414,23 @@ def analyze_market(asset, timeframe):
             decision["technical_signal"] = technical_signal
             decision["ml_status"] = ml_result.get("status")
 
-        risk = calculate_risk(indicators, decision["signal"])
+        candidate_signal = decision["signal"]
+        if candidate_signal not in ("LONG", "SHORT"):
+            candidate_signal = decision.get("technical_signal", base_decision["signal"])
+        risk = calculate_risk(indicators, candidate_signal)
+        ml_agreement = float(ml_result.get("model_agreement") or 0)
+        targets_confirmed = (
+            decision.get("signal") in ("LONG", "SHORT")
+            and float(decision.get("confidence") or 0) >= 75
+            and float(decision.get("higher_timeframe_agreement") or 0) >= 0.5
+            and decision.get("decision_basis") == "technical_and_ml_agreement"
+            and ml_result.get("status") == "trained"
+            and ml_agreement >= 0.67
+        )
+        risk["status"] = "confirmed" if targets_confirmed else ("preview" if risk["targets"] else "unavailable")
+        risk["direction"] = candidate_signal if risk["targets"] else None
+        risk["target_multiples_atr"] = [2, 3, 4, 5]
+        risk["display_mode"] = "horizontal_lines" if targets_confirmed else "colored_points"
 
         with state_lock:
             system_state["binance_available"] = True
@@ -695,16 +711,29 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;bor
 <script>
 const $=id=>document.getElementById(id);let candleData=[];let viewRequestId=0;
 function fmt(v){return Number(v).toLocaleString('en-US',{maximumFractionDigits:6})}
-function drawChart(marker){
+function drawChart(marker,risk){
  const c=$('priceChart'),ctx=c.getContext('2d'),dpr=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
  c.width=Math.floor(w*dpr);c.height=Math.floor(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
  if(!candleData.length){ctx.fillStyle='#91a2ba';ctx.fillText('داده نمودار در دسترس نیست',20,30);return}
  const data=candleData.slice(-100),pad={l:12,r:82,t:18,b:24};
- const lo=Math.min(...data.map(x=>x.low)),hi=Math.max(...data.map(x=>x.high)),range=(hi-lo)||1;
+ const levels=(risk&&Array.isArray(risk.targets))?risk.targets:[];
+ const lo=Math.min(...data.map(x=>x.low),...levels),hi=Math.max(...data.map(x=>x.high),...levels),range=(hi-lo)||1;
  const y=v=>pad.t+(hi-v)/range*(h-pad.t-pad.b),step=(w-pad.l-pad.r)/data.length,bw=Math.max(2,step*.62);
  ctx.strokeStyle='#23344d';ctx.lineWidth=1;ctx.fillStyle='#8da1bb';ctx.font='11px Arial';
  for(let i=0;i<5;i++){let yy=pad.t+i*(h-pad.t-pad.b)/4;ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();let val=hi-i*range/4;ctx.fillText(fmt(val),w-pad.r+8,yy+4)}
  data.forEach((v,i)=>{const x=pad.l+i*step+step/2,up=v.close>=v.open,col=up?'#28c995':'#f16b82';ctx.strokeStyle=col;ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(x,y(v.high));ctx.lineTo(x,y(v.low));ctx.stroke();let top=y(Math.max(v.open,v.close)),bottom=y(Math.min(v.open,v.close));ctx.fillRect(x-bw/2,top,bw,Math.max(1,bottom-top))});
+ const targetColors=['#38bdf8','#a78bfa','#f59e0b','#fb7185'];
+ levels.forEach((price,i)=>{
+   const yy=y(price),color=targetColors[i%targetColors.length];
+   ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=1.5;
+   if(risk.status==='confirmed'){
+     ctx.setLineDash([6,4]);ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r+3,yy);ctx.stroke();ctx.setLineDash([]);
+     ctx.font='bold 11px Tahoma';ctx.fillText('T'+(i+1)+' '+fmt(price),w-pad.r+7,yy-5);
+   }else{
+     const xx=w-pad.r-7;ctx.beginPath();ctx.arc(xx,yy,5.5,0,Math.PI*2);ctx.fill();
+     ctx.font='bold 11px Tahoma';ctx.fillText('T'+(i+1),xx-24,yy-9);
+   }
+ });
  if(marker&&marker.show){const v=data[data.length-1],x=pad.l+(data.length-.5)*step,yy=marker.signal==='LONG'?y(v.low)-16:y(v.high)+16;ctx.fillStyle=marker.signal==='LONG'?'#36d399':'#fb7185';ctx.beginPath();ctx.arc(x,yy,7,0,Math.PI*2);ctx.fill();ctx.font='bold 12px Tahoma';ctx.fillText(marker.signal==='LONG'?'▲ LONG':'▼ SHORT',Math.max(8,x-65),marker.signal==='LONG'?yy-12:yy+22)}
  const last=data[data.length-1];ctx.fillStyle='#dbeafe';ctx.fillText('آخرین قیمت: '+fmt(last.close),pad.l, h-6);
 }
@@ -720,20 +749,20 @@ async function loadChart(tf,requestId){
  const [kr,ar]=await Promise.all([fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'),fetch('/v1/analysis/'+asset+'?timeframe='+tf)]);
  if(!kr.ok)throw Error('کندل‌ها: HTTP '+kr.status);if(!ar.ok)throw Error('تحلیل: HTTP '+ar.status);
  const kd=await kr.json(),a=await ar.json();if(requestId!==viewRequestId)return;candleData=kd.candles||[];
- const d=a.decision||{},ml=a.ml_analysis||{};
- const strong=['LONG','SHORT'].includes(d.signal)&&Number(d.confidence)>=75&&Number(d.higher_timeframe_agreement)>=0.5&&d.decision_basis==='technical_and_ml_agreement'&&ml.status==='trained'&&Number(ml.model_agreement)>=0.67;
+ const d=a.decision||{},ml=a.ml_analysis||{},risk=a.risk_management||{};
+ const strong=risk.status==='confirmed'&&['LONG','SHORT'].includes(d.signal);
  const marker={show:strong,signal:d.signal};
- $('markerState').textContent=strong?'سیگنال قوی · روی نمودار نمایش داده شد':'سیگنال قوی تأیید نشد · بدون علامت';
+ $('markerState').textContent=strong?'سیگنال تأیید شد · چهار تارگت به شکل خط':'تارگت‌های احتمالی · چهار نقطه رنگی';
  $('markerState').className='badge '+(strong?'strong':'weak');
  $('chartSub').textContent='قیمت '+fmt(candleData[candleData.length-1]?.close||0)+' · داده بسته‌شده Binance';
- $('chartNote').textContent=strong?'سیگنال '+d.signal+' با قدرت '+d.confidence+'/100 و توافق مدل '+Math.round(ml.model_agreement*100)+'٪ روی آخرین کندل علامت‌گذاری شد.':'برای جلوگیری از شلوغی، فقط سیگنالی با قدرت حداقل ۷۵، توافق تایم‌فریم حداقل ۵۰٪ و تأیید مدل‌ها روی نمودار می‌آید.';
- drawChart(marker);
+ $('chartNote').textContent=strong?'سیگنال '+d.signal+' تأیید شد؛ چهار تارگت فعال به‌صورت خطوط افقی نمایش داده می‌شوند.':'چهار سطح تارگت احتمالی به‌صورت نقطه رنگی نمایش داده می‌شوند؛ با تأیید سیگنال قوی به خط افقی تبدیل خواهند شد.';
+ drawChart(marker,risk);
 }
 function selectAsset(a){$('asset').value=a;refreshChart()}
 async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').value;try{await loadChart(tf,requestId)}catch(e){if(requestId!==viewRequestId)return;$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
 async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);}
 $('tf').addEventListener('change',refreshAll);$('asset').addEventListener('change',refreshChart);
-window.addEventListener('resize',()=>drawChart(null));refreshAll();setInterval(refreshAll,60000);
+window.addEventListener('resize',()=>drawChart(null,null));refreshAll();setInterval(refreshAll,60000);
 </script></body></html>
 """
 
