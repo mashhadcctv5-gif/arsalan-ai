@@ -721,8 +721,10 @@ function drawChart(marker,risk){
  c.width=Math.floor(w*dpr);c.height=Math.floor(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
  if(!candleData.length){ctx.fillStyle='#91a2ba';ctx.fillText('داده نمودار در دسترس نیست',20,30);return}
  const end=Math.max(1,candleData.length-chartOffset),start=Math.max(0,end-chartWindow);
- const data=candleData.slice(start,end),pad={l:12,r:126,t:18,b:24};
- const levels=(risk&&Array.isArray(risk.targets)?risk.targets:[]).map(Number).filter(Number.isFinite);
+ const data=candleData.slice(start,end),pad={l:12,r:174,t:22,b:24};
+ const targets=(risk&&Array.isArray(risk.targets)?risk.targets:[]).map(Number).filter(Number.isFinite);
+ const stop=Number(risk&&risk.stop_loss);
+ const levels=[...targets,...(Number.isFinite(stop)?[stop]:[])];
  const candleLows=data.map(x=>Number(x.low)).filter(Number.isFinite),candleHighs=data.map(x=>Number(x.high)).filter(Number.isFinite);
  const lo=Math.min(...candleLows,...levels),hi=Math.max(...candleHighs,...levels),range=(hi-lo)||1;
  const plotHeight=h-pad.t-pad.b;
@@ -745,22 +747,32 @@ function drawChart(marker,risk){
    }
  }
  const targetColors=['#38bdf8','#a78bfa','#f59e0b','#fb7185'];
- levels.forEach((price,i)=>{
-   // The guide, price-axis coordinate and printed target all use this exact numeric price.
-   const yy=y(price),color=targetColors[i%targetColors.length];
-   if(!Number.isFinite(yy))return;
-   ctx.save();ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=1.6;
+ const riskMarks=targets.map((price,i)=>({price,label:i===3?'هدف نهایی':'T'+(i+1),color:targetColors[i]}));
+ if(Number.isFinite(stop))riskMarks.push({price:stop,label:'STOP',color:'#f87171'});
+ riskMarks.forEach(mark=>{
+   const yy=y(mark.price);if(!Number.isFinite(yy))return;
+   ctx.save();ctx.strokeStyle=mark.color;ctx.fillStyle=mark.color;ctx.lineWidth=1.6;
    ctx.setLineDash(risk.status==='confirmed'?[7,4]:[2,5]);
    ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r+2,yy);ctx.stroke();ctx.setLineDash([]);
-   if(risk.status!=='confirmed'){
-     ctx.beginPath();ctx.arc(w-pad.r-3,yy,3,0,Math.PI*2);ctx.fill();
-   }
-   const label='T'+(i+1)+' '+fmt(price);
-   ctx.font='bold 10px Tahoma';ctx.textAlign='left';
-   const labelX=w-pad.r+7,labelY=Math.max(pad.t+11,Math.min(h-pad.b-3,yy-5));
-   const labelW=ctx.measureText(label).width+8;
-   ctx.globalAlpha=0.88;ctx.fillRect(labelX-3,labelY-10,labelW,14);ctx.globalAlpha=1;
-   ctx.fillStyle=color;ctx.fillText(label,labelX,labelY);
+   if(risk.status!=='confirmed'){ctx.beginPath();ctx.arc(w-pad.r-3,yy,3,0,Math.PI*2);ctx.fill()}
+   mark.trueY=yy;mark.labelText=mark.label+' '+fmt(mark.price);
+   ctx.restore();
+ });
+ // Move only label boxes to prevent overlap; the price lines stay on their exact y coordinates.
+ const ordered=riskMarks.filter(m=>Number.isFinite(m.trueY)).sort((a,b)=>a.trueY-b.trueY);
+ const minGap=17,top=pad.t+10,bottom=h-pad.b-2;
+ ordered.forEach((m,i)=>{m.labelY=Math.max(top,m.trueY);if(i)m.labelY=Math.max(m.labelY,ordered[i-1].labelY+minGap)});
+ if(ordered.length&&ordered[ordered.length-1].labelY>bottom){
+   ordered[ordered.length-1].labelY=bottom;
+   for(let i=ordered.length-2;i>=0;i--)ordered[i].labelY=Math.min(ordered[i].labelY,ordered[i+1].labelY-minGap);
+ }
+ ordered.forEach(m=>{
+   ctx.save();ctx.font='bold 10px Tahoma';ctx.textAlign='left';
+   const labelX=w-pad.r+7,labelW=ctx.measureText(m.labelText).width+9;
+   ctx.strokeStyle=m.color;ctx.globalAlpha=.7;ctx.setLineDash([2,3]);
+   ctx.beginPath();ctx.moveTo(w-pad.r+2,m.trueY);ctx.lineTo(labelX-4,m.labelY-3);ctx.stroke();
+   ctx.globalAlpha=.92;ctx.fillStyle='#0b1628';ctx.fillRect(labelX-3,m.labelY-12,labelW,15);
+   ctx.globalAlpha=1;ctx.fillStyle=m.color;ctx.fillText(m.labelText,labelX,m.labelY);
    ctx.restore();
  });
  if(marker&&marker.show){const v=data[data.length-1],x=pad.l+(data.length-.5)*step,yy=marker.signal==='LONG'?y(v.low)-16:y(v.high)+16;ctx.fillStyle=marker.signal==='LONG'?'#36d399':'#fb7185';ctx.beginPath();ctx.arc(x,yy,7,0,Math.PI*2);ctx.fill();ctx.font='bold 12px Tahoma';ctx.fillText(marker.signal==='LONG'?'▲ LONG':'▼ SHORT',Math.max(8,x-65),marker.signal==='LONG'?yy-12:yy+22)}
@@ -768,7 +780,22 @@ function drawChart(marker,risk){
 }
 async function loadSignals(tf,requestId){
  const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf));if(!r.ok)throw Error('سیگنال‌ها: HTTP '+r.status);const data=await r.json();if(requestId!==viewRequestId)return;const list=data.signals||[];
- $('cards').innerHTML=list.map(x=>{const d=x.decision||{},sig=d.signal||'UNAVAILABLE',cl=['LONG','SHORT','WAIT'].includes(sig)?sig:'WAIT';return '<article class="card cardbutton '+(x.asset===$('asset').value?'active':'')+'" data-asset="'+x.asset+'" onclick="selectAsset(this.dataset.asset)"><div class="meta"><span>'+x.asset+'</span><span class="badge">'+tf+'</span></div><div class="signal '+cl+'">'+sig+'</div><div class="meta"><span>قیمت</span><b>'+(x.price==null?'—':fmt(x.price))+'</b></div><div class="meta"><span>قدرت تکنیکال</span><b>'+(d.confidence==null?'—':d.confidence+'/100')+'</b></div><div class="meta"><span>توافق تایم‌فریم</span><b>'+(d.higher_timeframe_agreement==null?'—':Math.round(d.higher_timeframe_agreement*100)+'٪')+'</b></div></article>'}).join('');
+ $('cards').innerHTML=list.map(x=>{
+   const d=x.decision||{},risk=x.risk_management||{},targets=Array.isArray(risk.targets)?risk.targets:[];
+   const sig=d.signal||'UNAVAILABLE',cl=['LONG','SHORT','WAIT'].includes(sig)?sig:'WAIT';
+   const value=v=>v==null||!Number.isFinite(Number(v))?'—':fmt(v);
+   return '<article class="card cardbutton '+(x.asset===$('asset').value?'active':'')+'" data-asset="'+x.asset+'" onclick="selectAsset(this.dataset.asset)">'+
+     '<div class="meta"><span>'+x.asset+'</span><span class="badge">'+tf+'</span></div>'+
+     '<div class="signal '+cl+'">'+sig+'</div>'+
+     '<div class="meta"><span>قیمت</span><b>'+value(x.price)+'</b></div>'+
+     '<div class="meta"><span>قدرت تکنیکال</span><b>'+(d.confidence==null?'—':d.confidence+'/100')+'</b></div>'+
+     '<div class="meta"><span>تارگت یک</span><b class="target-value">'+value(targets[0])+'</b></div>'+
+     '<div class="meta"><span>استاپ</span><b class="stop-value">'+value(risk.stop_loss)+'</b></div>'+
+     '<div class="meta"><span>تارگت دو</span><b class="target-value">'+value(targets[1])+'</b></div>'+
+     '<div class="meta"><span>هدف نهایی</span><b class="target-value">'+value(targets[3])+'</b></div>'+
+     '<div class="meta"><span>وضعیت سطوح</span><b>'+(risk.status==='confirmed'?'تأییدشده':risk.status==='preview'?'احتمالی':'ناموجود')+'</b></div>'+
+   '</article>';
+ }).join('');
  $('rows').innerHTML='<table><thead><tr><th>دارایی</th><th>تایم‌فریم</th><th>سیگنال</th><th>امتیاز</th><th>توافق بالاتر</th><th>وضعیت</th></tr></thead><tbody>'+list.map(x=>{const d=x.decision||{};return '<tr><td>'+x.asset+'</td><td>'+tf+'</td><td class="'+(d.signal||'WAIT')+'">'+(d.signal||'—')+'</td><td>'+(d.score??'—')+'</td><td>'+(d.higher_timeframe_agreement==null?'—':Math.round(d.higher_timeframe_agreement*100)+'٪')+'</td><td>'+(x.status==='available'?'آماده':'ناموجود')+'</td></tr>'}).join('')+'</tbody></table>';
  $('updated').textContent='آخرین به‌روزرسانی: '+new Date().toLocaleString('fa-IR');
 }
@@ -938,6 +965,7 @@ def signals(timeframe: str = Query(default="1h")):
                 "timeframe": timeframe,
                 "decision": result["decision"],
                 "price": result["market"]["price"],
+                "risk_management": result["risk_management"],
                 "provider": result["provider"],
                 "status": "available",
             })
