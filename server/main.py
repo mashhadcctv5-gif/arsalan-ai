@@ -704,6 +704,10 @@ button{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap}
 .cardbutton{cursor:pointer;text-align:right}.cardbutton.active{border-color:#60a5fa;box-shadow:0 0 0 1px #60a5fa}
 .chartbox{margin-top:16px}.charthead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
 canvas{width:100%;height:380px;display:block;margin-top:12px;background:#0b1628;border-radius:10px;touch-action:none;cursor:grab}
+.chartbox:fullscreen{width:100vw;height:100dvh;margin:0;border:0;border-radius:0;padding:16px;display:flex;flex-direction:column;background:#09111f;overflow:auto}
+.chartbox:fullscreen canvas{height:auto;min-height:0;flex:1;margin-top:12px}
+.chartbox:fullscreen #chartNote{padding-top:8px}
+@media(max-width:600px){.chartbox:fullscreen{padding:10px}.chartbox:fullscreen .charthead{gap:8px}}
 table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;border-bottom:1px solid #263852;text-align:right;font-size:12px}
 .badge{border-radius:20px;padding:5px 9px;background:#1d2b42}.empty{padding:18px;text-align:center;color:#91a2ba}
 .strong{color:#36d399}.weak{color:#fbbf24}
@@ -712,7 +716,7 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;bor
 <header><div><h1>ARSALAN AI</h1><div class="muted">سامانه تحلیل چندبازه‌ای و پایش سیگنال‌ها</div></div>
 <div class="toolbar"><select id="tf"><option>5m</option><option>15m</option><option selected>1h</option><option>4h</option><option>1d</option><option>1w</option></select><button onclick="refreshAll()">به‌روزرسانی</button></div></header>
 <section class="grid" id="cards"><div class="card empty">در حال دریافت سیگنال‌ها...</div></section>
-<section class="card chartbox"><div class="charthead"><div><b id="chartTitle">نمودار BTC</b><div class="muted" id="chartSub">کندل‌های بسته‌شده Binance</div></div><div class="toolbar"><select id="asset"><option>BTC</option><option>DOGE</option><option>ZEC</option><option>PEPE</option></select><button id="zoomIn" type="button" aria-label="بزرگ‌نمایی">＋</button><button id="zoomOut" type="button" aria-label="کوچک‌نمایی">－</button><button id="zoomReset" type="button">نمای کامل</button><span class="badge" id="markerState">در حال بررسی قدرت سیگنال</span></div></div>
+<section class="card chartbox"><div class="charthead"><div><b id="chartTitle">نمودار BTC</b><div class="muted" id="chartSub">کندل‌های بسته‌شده Binance</div></div><div class="toolbar"><select id="asset"><option>BTC</option><option>DOGE</option><option>ZEC</option><option>PEPE</option></select><button id="zoomIn" type="button" aria-label="بزرگ‌نمایی">＋</button><button id="zoomOut" type="button" aria-label="کوچک‌نمایی">－</button><button id="zoomReset" type="button">نمای کامل</button><button id="fullscreenToggle" type="button">تمام‌صفحه</button><span class="badge" id="markerState">در حال بررسی قدرت سیگنال</span></div></div>
 <canvas id="priceChart" width="1100" height="380"></canvas><div class="muted" id="chartNote">علامت روی نمودار فقط برای سیگنال قوی و هم‌جهت با مدل هوش مصنوعی نمایش داده می‌شود.</div></section>
 <section class="card" style="margin-top:14px"><h3>فهرست همه سیگنال‌ها</h3><div class="muted">سیگنال‌های ضعیف و WAIT در این فهرست باقی می‌مانند و روی نمودار علامت نمی‌خورند.</div><div id="rows" class="empty">در انتظار داده</div></section>
 <div class="muted" style="margin-top:14px" id="updated"></div></main>
@@ -873,6 +877,22 @@ chart.addEventListener('pointerup',releasePointer);chart.addEventListener('point
 $('zoomIn').addEventListener('click',()=>setChartZoom(chartWindow/1.35));
 $('zoomOut').addEventListener('click',()=>setChartZoom(chartWindow*1.35));
 $('zoomReset').addEventListener('click',()=>{chartWindow=Math.min(100,candleData.length||100);chartOffset=0;drawChart()});
+const fullscreenButton=$('fullscreenToggle');
+async function toggleChartFullscreen(){
+ const box=document.querySelector('.chartbox');
+ try{
+   if(document.fullscreenElement){await document.exitFullscreen()}
+   else if(box.requestFullscreen){await box.requestFullscreen()}
+   else {box.classList.toggle('chart-fullscreen-fallback')}
+ }catch(error){$('chartNote').textContent='تمام‌صفحه در این مرورگر در دسترس نیست.'}
+}
+fullscreenButton.addEventListener('click',toggleChartFullscreen);
+document.addEventListener('fullscreenchange',()=>{
+ const active=document.fullscreenElement===document.querySelector('.chartbox');
+ fullscreenButton.textContent=active?'خروج از تمام‌صفحه':'تمام‌صفحه';
+ setTimeout(()=>drawChart(),80);
+});
+
 chart.addEventListener('wheel',e=>{e.preventDefault();setChartZoom(chartWindow*(e.deltaY>0?1.15:0.87),Math.max(0,Math.min(1,(e.clientX-chart.getBoundingClientRect().left)/Math.max(1,chart.clientWidth))))},{passive:false});
 window.addEventListener('resize',()=>drawChart());refreshAll();setInterval(refreshAll,60000);
 </script></body></html>
