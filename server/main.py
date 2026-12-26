@@ -1020,7 +1020,7 @@ function toggleChartFullscreen(){
 fullscreenButton.addEventListener('click',toggleChartFullscreen);
 
 chart.addEventListener('wheel',e=>{e.preventDefault();setChartZoom(chartWindow*(e.deltaY>0?1.15:0.87),Math.max(0,Math.min(1,(e.clientX-chart.getBoundingClientRect().left)/Math.max(1,chart.clientWidth))))},{passive:false});
-window.addEventListener('resize',()=>drawChart());refreshAll();refreshLivePrices();setInterval(refreshLivePrices,10000);setInterval(refreshAll,60000);
+window.addEventListener('resize',()=>drawChart());refreshAll();refreshLivePrices();setInterval(refreshLivePrices,5000);setInterval(refreshAll,60000);
 </script></body></html>
 """
 
