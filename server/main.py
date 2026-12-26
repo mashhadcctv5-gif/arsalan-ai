@@ -698,7 +698,7 @@ button{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap}
 .meta{display:flex;justify-content:space-between;gap:8px;margin-top:8px;color:#a8b7cc;font-size:12px}
 .cardbutton{cursor:pointer;text-align:right}.cardbutton.active{border-color:#60a5fa;box-shadow:0 0 0 1px #60a5fa}
 .chartbox{margin-top:16px}.charthead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
-canvas{width:100%;height:380px;display:block;margin-top:12px;background:#0b1628;border-radius:10px;touch-action:pan-y;cursor:grab}
+canvas{width:100%;height:380px;display:block;margin-top:12px;background:#0b1628;border-radius:10px;touch-action:none;cursor:grab}
 table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;border-bottom:1px solid #263852;text-align:right;font-size:12px}
 .badge{border-radius:20px;padding:5px 9px;background:#1d2b42}.empty{padding:18px;text-align:center;color:#91a2ba}
 .strong{color:#36d399}.weak{color:#fbbf24}
@@ -712,7 +712,7 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;bor
 <section class="card" style="margin-top:14px"><h3>فهرست همه سیگنال‌ها</h3><div class="muted">سیگنال‌های ضعیف و WAIT در این فهرست باقی می‌مانند و روی نمودار علامت نمی‌خورند.</div><div id="rows" class="empty">در انتظار داده</div></section>
 <div class="muted" style="margin-top:14px" id="updated"></div></main>
 <script>
-const $=id=>document.getElementById(id);let candleData=[];let btcLineData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;
+const $=id=>document.getElementById(id);let candleData=[];let btcLineData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;const activePointers=new Map();let pinchState=null;
 function fmt(v){return Number(v).toLocaleString('en-US',{maximumFractionDigits:6})}
 function drawChart(marker,risk){
  if(arguments.length>0){lastMarker=marker;lastRisk=risk}
@@ -721,10 +721,12 @@ function drawChart(marker,risk){
  c.width=Math.floor(w*dpr);c.height=Math.floor(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
  if(!candleData.length){ctx.fillStyle='#91a2ba';ctx.fillText('داده نمودار در دسترس نیست',20,30);return}
  const end=Math.max(1,candleData.length-chartOffset),start=Math.max(0,end-chartWindow);
- const data=candleData.slice(start,end),pad={l:12,r:82,t:18,b:24};
- const levels=(risk&&Array.isArray(risk.targets))?risk.targets:[];
- const lo=Math.min(...data.map(x=>x.low),...levels),hi=Math.max(...data.map(x=>x.high),...levels),range=(hi-lo)||1;
- const y=v=>pad.t+(hi-v)/range*(h-pad.t-pad.b),step=(w-pad.l-pad.r)/data.length,bw=Math.max(2,step*.62);
+ const data=candleData.slice(start,end),pad={l:12,r:126,t:18,b:24};
+ const levels=(risk&&Array.isArray(risk.targets)?risk.targets:[]).map(Number).filter(Number.isFinite);
+ const candleLows=data.map(x=>Number(x.low)).filter(Number.isFinite),candleHighs=data.map(x=>Number(x.high)).filter(Number.isFinite);
+ const lo=Math.min(...candleLows,...levels),hi=Math.max(...candleHighs,...levels),range=(hi-lo)||1;
+ const plotHeight=h-pad.t-pad.b;
+ const y=v=>pad.t+((hi-Number(v))/range)*plotHeight,step=(w-pad.l-pad.r)/data.length,bw=Math.max(2,step*.62);
  ctx.strokeStyle='#23344d';ctx.lineWidth=1;ctx.fillStyle='#8da1bb';ctx.font='11px Arial';
  for(let i=0;i<5;i++){let yy=pad.t+i*(h-pad.t-pad.b)/4;ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();let val=hi-i*range/4;ctx.fillText(fmt(val),w-pad.r+8,yy+4)}
  data.forEach((v,i)=>{const x=pad.l+i*step+step/2,up=v.close>=v.open,col=up?'#28c995':'#f16b82';ctx.strokeStyle=col;ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(x,y(v.high));ctx.lineTo(x,y(v.low));ctx.stroke();let top=y(Math.max(v.open,v.close)),bottom=y(Math.min(v.open,v.close));ctx.fillRect(x-bw/2,top,bw,Math.max(1,bottom-top))});
@@ -744,17 +746,22 @@ function drawChart(marker,risk){
  }
  const targetColors=['#38bdf8','#a78bfa','#f59e0b','#fb7185'];
  levels.forEach((price,i)=>{
+   // The guide, price-axis coordinate and printed target all use this exact numeric price.
    const yy=y(price),color=targetColors[i%targetColors.length];
-   ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=1.5;
-   if(risk.status==='confirmed'){
-     ctx.setLineDash([6,4]);ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r+3,yy);ctx.stroke();ctx.setLineDash([]);
-     ctx.font='bold 11px Tahoma';ctx.fillText('T'+(i+1)+' '+fmt(price),w-pad.r+7,yy-5);
-   }else{
-     // Preview targets are drawn on their exact price coordinate, with a subtle guide.
-     const xx=w-pad.r-3;ctx.globalAlpha=0.72;ctx.setLineDash([2,5]);ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r+2,yy);ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1;
-     ctx.beginPath();ctx.arc(xx,yy,3,0,Math.PI*2);ctx.fill();
-     ctx.font='10px Tahoma';ctx.textAlign='right';ctx.fillText('T'+(i+1)+' '+fmt(price),w-pad.r-7,yy-5);ctx.textAlign='start';
+   if(!Number.isFinite(yy))return;
+   ctx.save();ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=1.6;
+   ctx.setLineDash(risk.status==='confirmed'?[7,4]:[2,5]);
+   ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r+2,yy);ctx.stroke();ctx.setLineDash([]);
+   if(risk.status!=='confirmed'){
+     ctx.beginPath();ctx.arc(w-pad.r-3,yy,3,0,Math.PI*2);ctx.fill();
    }
+   const label='T'+(i+1)+' '+fmt(price);
+   ctx.font='bold 10px Tahoma';ctx.textAlign='left';
+   const labelX=w-pad.r+7,labelY=Math.max(pad.t+11,Math.min(h-pad.b-3,yy-5));
+   const labelW=ctx.measureText(label).width+8;
+   ctx.globalAlpha=0.88;ctx.fillRect(labelX-3,labelY-10,labelW,14);ctx.globalAlpha=1;
+   ctx.fillStyle=color;ctx.fillText(label,labelX,labelY);
+   ctx.restore();
  });
  if(marker&&marker.show){const v=data[data.length-1],x=pad.l+(data.length-.5)*step,yy=marker.signal==='LONG'?y(v.low)-16:y(v.high)+16;ctx.fillStyle=marker.signal==='LONG'?'#36d399':'#fb7185';ctx.beginPath();ctx.arc(x,yy,7,0,Math.PI*2);ctx.fill();ctx.font='bold 12px Tahoma';ctx.fillText(marker.signal==='LONG'?'▲ LONG':'▼ SHORT',Math.max(8,x-65),marker.signal==='LONG'?yy-12:yy+22)}
  const last=data[data.length-1];ctx.fillStyle='#dbeafe';ctx.fillText('آخرین قیمت: '+fmt(last.close),pad.l, h-6);
@@ -788,10 +795,6 @@ async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').v
 async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);}
 $('tf').addEventListener('change',refreshAll);$('asset').addEventListener('change',refreshChart);
 const chart=$('priceChart');
-chart.addEventListener('pointerdown',e=>{dragStart={x:e.clientX,offset:chartOffset};chart.setPointerCapture(e.pointerId);chart.style.cursor='grabbing'});
-chart.addEventListener('pointermove',e=>{if(!dragStart)return;const delta=e.clientX-dragStart.x;const step=chart.clientWidth/chartWindow;chartOffset=Math.max(0,Math.min(Math.max(0,candleData.length-chartWindow),Math.round(dragStart.offset+delta/Math.max(1,step))));drawChart()});
-function endChartDrag(){dragStart=null;chart.style.cursor='grab'}
-chart.addEventListener('pointerup',endChartDrag);chart.addEventListener('pointercancel',endChartDrag);
 function setChartZoom(next,anchor=0.5){
  const previous=chartWindow;chartWindow=Math.max(15,Math.min(250,Math.round(next)));
  const anchorIndex=Math.max(0,candleData.length-chartOffset-previous*(1-anchor));
@@ -799,14 +802,45 @@ function setChartZoom(next,anchor=0.5){
  chartOffset=Math.max(0,Math.min(Math.max(0,candleData.length-chartWindow),candleData.length-newEnd));
  drawChart();
 }
+function pointerDistance(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function pointerMidpoint(a,b){return (a.x+b.x)/2}
+chart.addEventListener('pointerdown',e=>{
+ e.preventDefault();chart.setPointerCapture(e.pointerId);
+ activePointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+ if(activePointers.size===2){
+   const pts=[...activePointers.values()],rect=chart.getBoundingClientRect();
+   pinchState={distance:pointerDistance(pts[0],pts[1]),window:chartWindow,anchor:Math.max(0,Math.min(1,(pointerMidpoint(pts[0],pts[1])-rect.left)/Math.max(1,rect.width)))};
+   dragStart=null;
+ }else if(activePointers.size===1){
+   dragStart={x:e.clientX,offset:chartOffset};
+ }
+ chart.style.cursor=activePointers.size>1?'zoom-in':'grabbing';
+});
+chart.addEventListener('pointermove',e=>{
+ if(!activePointers.has(e.pointerId))return;
+ e.preventDefault();activePointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+ if(activePointers.size>=2&&pinchState){
+   const pts=[...activePointers.values()],distance=pointerDistance(pts[0],pts[1]);
+   if(pinchState.distance>0)setChartZoom(pinchState.window*(pinchState.distance/Math.max(1,distance)),pinchState.anchor);
+ }else if(activePointers.size===1&&dragStart){
+   const delta=e.clientX-dragStart.x,step=chart.clientWidth/chartWindow;
+   chartOffset=Math.max(0,Math.min(Math.max(0,candleData.length-chartWindow),Math.round(dragStart.offset+delta/Math.max(1,step))));
+   drawChart();
+ }
+},{passive:false});
+function releasePointer(e){
+ activePointers.delete(e.pointerId);
+ if(activePointers.size<2)pinchState=null;
+ if(activePointers.size===1){
+   const remaining=[...activePointers.values()][0];dragStart={x:remaining.x,offset:chartOffset};
+ }else if(activePointers.size===0)dragStart=null;
+ chart.style.cursor=activePointers.size?'grabbing':'grab';
+}
+chart.addEventListener('pointerup',releasePointer);chart.addEventListener('pointercancel',releasePointer);
 $('zoomIn').addEventListener('click',()=>setChartZoom(chartWindow/1.35));
 $('zoomOut').addEventListener('click',()=>setChartZoom(chartWindow*1.35));
 $('zoomReset').addEventListener('click',()=>{chartWindow=Math.min(100,candleData.length||100);chartOffset=0;drawChart()});
 chart.addEventListener('wheel',e=>{e.preventDefault();setChartZoom(chartWindow*(e.deltaY>0?1.15:0.87),Math.max(0,Math.min(1,(e.clientX-chart.getBoundingClientRect().left)/Math.max(1,chart.clientWidth))))},{passive:false});
-let pinchStart=null;
-chart.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'){if(pinchStart===null)pinchStart={x:e.clientX,y:e.clientY,distance:null,window:chartWindow};} });
-chart.addEventListener('pointermove',e=>{if(e.pointerType==='touch'&&pinchStart&&e.buttons===0){const distance=Math.abs(e.clientY-pinchStart.y);if(distance>8)setChartZoom(pinchStart.window*(distance>Math.abs(e.clientX-pinchStart.x)?0.9:1.1));}});
-chart.addEventListener('pointerup',()=>{pinchStart=null});
 window.addEventListener('resize',()=>drawChart());refreshAll();setInterval(refreshAll,60000);
 </script></body></html>
 """
