@@ -722,8 +722,9 @@ function drawChart(marker,risk){
  if(!candleData.length){ctx.fillStyle='#91a2ba';ctx.fillText('داده نمودار در دسترس نیست',20,30);return}
  const end=Math.max(1,candleData.length-chartOffset),start=Math.max(0,end-chartWindow);
  const data=candleData.slice(start,end),pad={l:12,r:174,t:22,b:24};
- const targets=(risk&&Array.isArray(risk.targets)?risk.targets:[]).map(Number).filter(Number.isFinite);
- const stop=Number(risk&&risk.stop_loss);
+ const targets=(risk&&Array.isArray(risk.targets)?risk.targets:[]).filter(v=>v!==null&&v!==undefined).map(Number).filter(Number.isFinite);
+ const stopValue=risk&&risk.stop_loss;
+ const stop=stopValue===null||stopValue===undefined?NaN:Number(stopValue);
  const levels=[...targets,...(Number.isFinite(stop)?[stop]:[])];
  const candleLows=data.map(x=>Number(x.low)).filter(Number.isFinite),candleHighs=data.map(x=>Number(x.high)).filter(Number.isFinite);
  const lo=Math.min(...candleLows,...levels),hi=Math.max(...candleHighs,...levels),range=(hi-lo)||1;
