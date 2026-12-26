@@ -141,15 +141,20 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
             }
 
         split = int(len(x) * 0.8)
-        x_train, x_valid = x.iloc[:split], x.iloc[split:]
-        y_train, y_valid = y.iloc[:split], y.iloc[split:]
-        if y_train.nunique() < 2 or len(x_valid) < 30:
+        # Purge the final training rows: their forward labels overlap the
+        # beginning of validation and would otherwise leak future outcomes.
+        purge_gap = FORWARD_HORIZON
+        train_end = max(0, split - purge_gap)
+        x_train, x_valid = x.iloc[:train_end], x.iloc[split:]
+        y_train, y_valid = y.iloc[:train_end], y.iloc[split:]
+        if y_train.nunique() < 2 or len(x_train) < 200 or len(x_valid) < 30:
             return {
                 "status": "insufficient_validation_data",
                 "signal": "WAIT",
-                "reason": "Chronological validation split is not reliable.",
+                "reason": "Purged chronological validation split is not reliable.",
                 "training_samples": len(x_train),
                 "validation_samples": len(x_valid),
+                "purged_samples": purge_gap,
             }
 
         fitted = {}
@@ -161,9 +166,18 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
         for name, model in _models().items():
             model.fit(x_train, y_train)
             valid_prediction = model.predict(x_valid)
+            directional_predictions = valid_prediction != 0
+            directional_count = int(directional_predictions.sum())
+            directional_precision = (
+                float(np.mean(y_valid.to_numpy()[directional_predictions] == valid_prediction[directional_predictions]))
+                if directional_count else 0.0
+            )
             metrics[name] = {
                 "accuracy": round(float(accuracy_score(y_valid, valid_prediction)), 4),
                 "balanced_accuracy": round(float(balanced_accuracy_score(y_valid, valid_prediction)), 4),
+                "directional_precision": round(directional_precision, 4),
+                "directional_coverage": round(float(directional_predictions.mean()), 4),
+                "directional_predictions": directional_count,
             }
             model.fit(x, y)
             fitted[name] = int(model.predict(latest_row[FEATURE_COLUMNS])[0])
@@ -190,9 +204,10 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
             "model_agreement": vote_strength,
             "confidence_type": "ensemble_vote_agreement_not_win_probability",
             "validation": {
-                "method": "chronological_80_20_holdout",
+                "method": "purged_chronological_80_20_holdout",
                 "training_samples": len(x_train),
                 "validation_samples": len(x_valid),
+                "purged_samples": purge_gap,
                 "metrics": metrics,
             },
             "target_definition": {
