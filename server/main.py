@@ -707,6 +707,7 @@ canvas{width:100%;height:380px;display:block;margin-top:12px;background:#0b1628;
 .chartbox:fullscreen{width:100vw;height:100dvh;margin:0;border:0;border-radius:0;padding:16px;display:flex;flex-direction:column;background:#09111f;overflow:auto}
 .chartbox.chart-fullscreen-fallback{position:fixed;inset:0;z-index:9999;width:100vw;height:100dvh;margin:0;border:0;border-radius:0;padding:16px;display:flex;flex-direction:column;background:#09111f;overflow:auto}
 .chartbox:fullscreen canvas{height:auto;min-height:0;flex:1;margin-top:12px}
+.chartbox.chart-fullscreen-fallback canvas{height:auto;min-height:0;flex:1;margin-top:12px}
 .chartbox:fullscreen #chartNote{padding-top:8px}
 @media(max-width:600px){.chartbox:fullscreen{padding:10px}.chartbox:fullscreen .charthead{gap:8px}}
 table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;border-bottom:1px solid #263852;text-align:right;font-size:12px}
