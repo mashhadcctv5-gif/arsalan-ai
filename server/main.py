@@ -375,7 +375,7 @@ def calculate_risk(indicators, signal):
 # MULTI-TIMEFRAME ANALYSIS
 # ==========================================
 
-def analyze_market(asset, timeframe):
+def analyze_market(asset, timeframe, include_ml=True):
     symbol = ASSETS[asset]["binance"]
 
     try:
@@ -396,9 +396,13 @@ def analyze_market(asset, timeframe):
 
         decision = combine_timeframe_signals(base_decision, timeframe_context)
 
-        # ML uses a longer, closed-candle history and a chronological holdout.
-        ml_frame = get_binance_klines(symbol, timeframe, limit=1000)
-        ml_result = analyze_with_ml(asset, timeframe, ml_frame)
+        # The dashboard signal list uses the fast technical/multi-timeframe path.
+        # Full ML validation remains available through the per-asset analysis endpoint.
+        if include_ml:
+            ml_frame = get_binance_klines(symbol, timeframe, limit=1000)
+            ml_result = analyze_with_ml(asset, timeframe, ml_frame)
+        else:
+            ml_result = {"status": "deferred_for_dashboard", "signal": "WAIT"}
 
         technical_signal = decision["signal"]
         if ml_result.get("status") == "trained":
@@ -960,7 +964,7 @@ def signals(timeframe: str = Query(default="1h")):
 
     def analyze_one(asset):
         try:
-            result = analyze_market(asset, timeframe)
+            result = analyze_market(asset, timeframe, include_ml=False)
             return {
                 "asset": asset,
                 "timeframe": timeframe,
