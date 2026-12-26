@@ -58,7 +58,7 @@ HIGHER_TIMEFRAMES = {
 }
 
 BINANCE_URL = "https://api.binance.com"
-NOBITEX_URL = "https://api.nobitex.ir"
+NOBITEX_URL = "https://apiv2.nobitex.ir"
 TIMEOUT = 12
 KLINE_LIMIT = 250
 
@@ -154,67 +154,139 @@ def get_binance_klines(symbol, interval, limit=KLINE_LIMIT):
 # ==========================================
 
 def get_nobitex_price(symbol):
-    response = session.get(
-        f"{NOBITEX_URL}/v2/orderbook/{symbol}",
-        timeout=TIMEOUT,
-    )
+    response = session.get(f"{NOBITEX_URL}/v3/orderbook/{symbol}", timeout=TIMEOUT)
     response.raise_for_status()
     data = response.json()
-    bids = data.get("bids", [])
-    asks = data.get("asks", [])
-
+    bids, asks = data.get("bids", []), data.get("asks", [])
     if not bids or not asks:
         raise ValueError("Nobitex orderbook unavailable")
-
-    bid = validate_price(bids[0][0])
-    ask = validate_price(asks[0][0])
+    bid, ask = validate_price(bids[0][0]), validate_price(asks[0][0])
     if ask < bid:
         raise ValueError("Invalid Nobitex orderbook")
-
     return (bid + ask) / 2
 
 
-# ==========================================
-# UNIFIED MARKET DATA ENGINE
-# ==========================================
+def get_nobitex_usdt_rate():
+    return get_nobitex_price("USDTIRT")
 
-def get_market_data(asset):
-    symbols = ASSETS[asset]
 
-    try:
-        price = get_binance_price(symbols["binance"])
-        update_state("Binance")
-        return {
-            "asset": asset,
-            "price": price,
-            "currency": "USDT",
-            "provider": "Binance",
-            "fallback": False,
-            "timestamp": int(time.time()),
-        }
-    except Exception as error:
-        logger.warning("Binance live price unavailable: %s", error)
-        with state_lock:
-            system_state["binance_available"] = False
-            system_state["last_error"] = str(error)
+NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D", "1w": "D"}
+TIMEFRAME_SECONDS = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}
 
-    try:
-        price = get_nobitex_price(symbols["nobitex"])
-        update_state("Nobitex")
-        return {
-            "asset": asset,
-            "price": price,
-            "currency": "IRT",
-            "provider": "Nobitex",
-            "fallback": True,
-            "timestamp": int(time.time()),
-        }
-    except Exception as error:
-        logger.error("All live market providers failed: %s", error)
-        with state_lock:
-            system_state["nobitex_available"] = False
-            system_state["last_error"] = str(error)
-        raise HTTPException(status_code=503, detail="All live market data providers unavailable")
+
+def get_nobitex_klines(symbol, timeframe, limit=KLINE_LIMIT):
+    # Convert IRT-quoted OHLC to USDT using the live USDTIRT midpoint.
+    fx = get_nobitex_usdt_rate()
+    seconds = TIMEFRAME_SECONDS[timeframe]
+    daily = timeframe == "1w"
+    step = 86400 if daily else seconds
+    end = int(time.time())
+    start = end - step * min(limit * (7 if daily else 1) + 10, 5000)
+    response = session.get(
+        f"{NOBITEX_URL}/market/udf/history",
+        params={"symbol": symbol, "resolution": NOBITEX_RESOLUTION[timeframe], "from": start, "to": end},
+        timeout=TIMEOUT,
+    )
+    response.raise_for_status()
+    raw = response.json()
+    if raw.get("s") != "ok" or not raw.get("t"):
+        raise ValueError("Nobitex OHLC unavailable for " + symbol)
+    frame = pd.DataFrame({
+        "open_time": pd.to_numeric(raw["t"], errors="coerce") * 1000,
+        "open": pd.to_numeric(raw["o"], errors="coerce") / fx,
+        "high": pd.to_numeric(raw["h"], errors="coerce") / fx,
+        "low": pd.to_numeric(raw["l"], errors="coerce") / fx,
+        "close": pd.to_numeric(raw["c"], errors="coerce") / fx,
+        "volume": pd.to_numeric(raw.get("v", [0] * len(raw["t"])), errors="coerce"),
+    }).dropna()
+    if daily:
+        frame["date"] = pd.to_datetime(frame["open_time"], unit="ms", utc=True)
+        frame = frame.set_index("date").resample("7D").agg({
+            "open_time": "first", "open": "first", "high": "max", "low": "min",
+            "close": "last", "volume": "sum",
+        }).dropna().reset_index(drop=True)
+    frame["close_time"] = frame["open_time"] + seconds * 1000 - 1
+    frame = frame.loc[frame["close_time"] < int(time.time() * 1000)].tail(limit).reset_index(drop=True)
+    if len(frame) < 50 or (frame[["open", "high", "low", "close"]] <= 0).any().any():
+        raise ValueError("Insufficient or invalid Nobitex closed candles")
+    with state_lock:
+        system_state["nobitex_available"] = True
+    return frame
+
+
+def get_market_candles(asset, timeframe, limit=KLINE_LIMIT, provider_mode="binance"):
+    mode = provider_mode if provider_mode in ("binance", "nobitex", "combined") else "binance"
+    frames, errors = [], []
+    if mode in ("binance", "combined"):
+        try:
+            frames.append(("Binance", get_binance_klines(ASSETS[asset]["binance"], timeframe, limit)))
+            with state_lock:
+                system_state["binance_available"] = True
+        except Exception as error:
+            with state_lock:
+                system_state["binance_available"] = False
+            errors.append("Binance: " + str(error))
+            if mode == "binance":
+                raise
+    if mode in ("nobitex", "combined"):
+        try:
+            frames.append(("Nobitex", get_nobitex_klines(ASSETS[asset]["nobitex"], timeframe, limit)))
+        except Exception as error:
+            with state_lock:
+                system_state["nobitex_available"] = False
+            errors.append("Nobitex: " + str(error))
+            if mode == "nobitex":
+                raise
+    if not frames:
+        raise ValueError("No selected provider is available: " + "; ".join(errors))
+    if len(frames) == 1:
+        return frames[0][1], frames[0][0], errors
+    a, b = frames[0][1], frames[1][1]
+    joined = a.merge(b, on="open_time", suffixes=("_bn", "_no"))
+    if len(joined) < 50:
+        raise ValueError("Not enough overlapping candles for combined providers")
+    out = pd.DataFrame({"open_time": joined["open_time"]})
+    for col in ("open", "high", "low", "close", "volume"):
+        out[col] = (joined[col + "_bn"] + joined[col + "_no"]) / 2
+    out["close_time"] = out["open_time"] + TIMEFRAME_SECONDS[timeframe] * 1000 - 1
+    return out.tail(limit).reset_index(drop=True), "Binance+Nobitex (average)", errors
+
+
+def get_market_data(asset, provider_mode="binance"):
+    mode = provider_mode if provider_mode in ("binance", "nobitex", "combined") else "binance"
+    values, errors = [], []
+    if mode in ("binance", "combined"):
+        try:
+            values.append(("Binance", get_binance_price(ASSETS[asset]["binance"])))
+            with state_lock:
+                system_state["binance_available"] = True
+        except Exception as error:
+            with state_lock:
+                system_state["binance_available"] = False
+            errors.append("Binance: " + str(error))
+            if mode == "binance":
+                raise HTTPException(status_code=503, detail="Binance unavailable")
+    if mode in ("nobitex", "combined"):
+        try:
+            values.append(("Nobitex", get_nobitex_price(ASSETS[asset]["nobitex"]) / get_nobitex_usdt_rate()))
+            with state_lock:
+                system_state["nobitex_available"] = True
+        except Exception as error:
+            with state_lock:
+                system_state["nobitex_available"] = False
+            errors.append("Nobitex: " + str(error))
+            if mode == "nobitex":
+                raise HTTPException(status_code=503, detail="Nobitex unavailable")
+    if not values:
+        raise HTTPException(status_code=503, detail="No selected provider is available")
+    price = sum(v for _, v in values) / len(values)
+    names = [name for name, _ in values]
+    provider = names[0] if len(names) == 1 else "Binance+Nobitex (average)"
+    return {
+        "asset": asset, "price": price, "currency": "USDT", "provider": provider,
+        "providers_used": names, "provider_errors": errors,
+        "timestamp": int(time.time()),
+    }
 
 
 # ==========================================
@@ -375,17 +447,15 @@ def calculate_risk(indicators, signal):
 # MULTI-TIMEFRAME ANALYSIS
 # ==========================================
 
-def analyze_market(asset, timeframe, include_ml=True):
-    symbol = ASSETS[asset]["binance"]
-
+def analyze_market(asset, timeframe, include_ml=True, provider_mode="binance"):
     try:
-        base_frame = get_binance_klines(symbol, timeframe)
+        base_frame, selected_provider, provider_errors = get_market_candles(asset, timeframe, provider_mode=provider_mode)
         indicators = calculate_indicators(base_frame)
         base_decision = generate_signal(indicators)
 
         timeframe_context = []
         for higher_timeframe in HIGHER_TIMEFRAMES[timeframe]:
-            higher_frame = get_binance_klines(symbol, higher_timeframe)
+            higher_frame, _, _ = get_market_candles(asset, higher_timeframe, provider_mode=provider_mode)
             higher_indicators = calculate_indicators(higher_frame)
             higher_decision = generate_signal(higher_indicators)
             timeframe_context.append({
@@ -399,7 +469,7 @@ def analyze_market(asset, timeframe, include_ml=True):
         # The dashboard signal list uses the fast technical/multi-timeframe path.
         # Full ML validation remains available through the per-asset analysis endpoint.
         if include_ml:
-            ml_frame = get_binance_klines(symbol, timeframe, limit=1000)
+            ml_frame, _, _ = get_market_candles(asset, timeframe, limit=1000, provider_mode=provider_mode)
             ml_result = analyze_with_ml(asset, timeframe, ml_frame)
         else:
             ml_result = {"status": "deferred_for_dashboard", "signal": "WAIT"}
@@ -441,17 +511,17 @@ def analyze_market(asset, timeframe, include_ml=True):
         risk["display_mode"] = "horizontal_lines" if targets_confirmed else "colored_points"
 
         with state_lock:
-            system_state["binance_available"] = True
-            system_state["last_provider"] = "Binance"
+            system_state["last_provider"] = selected_provider
             system_state["last_success"] = int(time.time())
-            system_state["last_error"] = None
+            system_state["last_error"] = "; ".join(provider_errors) if provider_errors else None
 
         return {
             "system": "ARSALAN AI",
             "version": VERSION,
             "asset": asset,
             "timeframe": timeframe,
-            "provider": "Binance",
+            "provider": selected_provider,
+            "provider_errors": provider_errors,
             "timestamp": int(time.time()),
             "market": {"price": indicators["price"], "currency": "USDT"},
             "indicators": {
@@ -477,7 +547,7 @@ def analyze_market(asset, timeframe, include_ml=True):
                 "higher_timeframes_checked": len(timeframe_context),
             },
             "data_status": "valid",
-            "provider_note": "Historical analysis currently requires Binance candles; Nobitex is used as live-price backup only.",
+            "provider_note": "Candles and prices use the selected provider mode; combined mode averages overlapping Binance and Nobitex data in USDT.",
             "ml_note": "Three classifiers use a chronological holdout; vote agreement is not a win probability.",
         }
 
@@ -487,7 +557,7 @@ def analyze_market(asset, timeframe, include_ml=True):
             system_state["last_error"] = str(error)
         raise HTTPException(
             status_code=503,
-            detail="Technical analysis unavailable. Valid closed Binance candles are required for all checked timeframes.",
+            detail="Technical analysis unavailable for the selected provider mode. Valid closed candles are required.",
         )
 
 
@@ -625,6 +695,7 @@ def historical_backtest(
     horizon: int = Query(default=3, ge=1, le=20),
     fee_bps: float = Query(default=10, ge=0, le=100),
     slippage_bps: float = Query(default=5, ge=0, le=100),
+    provider_mode: str = Query(default="binance", alias="providers"),
 ):
     asset = asset.upper()
     if asset not in ASSETS:
@@ -632,7 +703,7 @@ def historical_backtest(
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
     try:
-        frame = get_binance_klines(ASSETS[asset]["binance"], timeframe, limit=limit)
+        frame, selected_provider, _ = get_market_candles(asset, timeframe, limit=limit, provider_mode=provider_mode)
         report = run_historical_backtest(
             frame, horizon=horizon, fee_bps=fee_bps, slippage_bps=slippage_bps
         )
@@ -640,7 +711,7 @@ def historical_backtest(
             "system": "ARSALAN AI",
             "asset": asset,
             "timeframe": timeframe,
-            "provider": "Binance",
+            "provider": selected_provider,
             "backtest": report,
             "timestamp": int(time.time()),
         }
@@ -652,14 +723,14 @@ def historical_backtest(
 
 
 @app.get("/v1/klines/{asset}")
-def klines(asset: str, timeframe: str = Query(default="1h"), limit: int = Query(default=250, ge=50, le=1000)):
+def klines(asset: str, timeframe: str = Query(default="1h"), limit: int = Query(default=250, ge=50, le=1000), provider_mode: str = Query(default="binance", alias="providers")):
     asset = asset.upper()
     if asset not in ASSETS:
         raise HTTPException(status_code=404, detail="Unsupported asset")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
     try:
-        frame = get_binance_klines(ASSETS[asset]["binance"], timeframe, limit=limit)
+        frame, selected_provider, provider_errors = get_market_candles(asset, timeframe, limit=limit, provider_mode=provider_mode)
         candles = []
         for _, row in frame.iterrows():
             candles.append({
@@ -674,7 +745,8 @@ def klines(asset: str, timeframe: str = Query(default="1h"), limit: int = Query(
             "system": "ARSALAN AI",
             "asset": asset,
             "timeframe": timeframe,
-            "provider": "Binance",
+            "provider": selected_provider,
+            "provider_errors": provider_errors,
             "candles": candles,
             "count": len(candles),
             "closed_candles_only": True,
@@ -924,32 +996,48 @@ def get_assets():
 def get_providers():
     with state_lock:
         state = system_state.copy()
-    return {
-        "primary": "Binance",
-        "backup": "Nobitex",
-        "automatic_fallback": True,
-        "fallback_scope": "live_price_only",
-        "historical_analysis_provider": "Binance",
-        "state": state,
-    }
+    return {"providers": ["Binance", "Nobitex"], "default_mode": "binance",
+            "supported_modes": ["binance", "nobitex", "combined"], "state": state}
+
+
+@app.get("/v1/providers/health")
+def provider_health():
+    def check_one(provider, asset):
+        try:
+            if provider == "binance":
+                get_binance_price(ASSETS[asset]["binance"])
+            else:
+                get_nobitex_price(ASSETS[asset]["nobitex"])
+            return {"asset": asset, "available": True}
+        except Exception as error:
+            return {"asset": asset, "available": False, "error": str(error)}
+    result = {}
+    for provider in ("binance", "nobitex"):
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            checks = list(executor.map(lambda asset: check_one(provider, asset), ASSETS.keys()))
+        result[provider] = {"available": all(x["available"] for x in checks),
+                            "assets": checks, "checked_at": int(time.time())}
+        with state_lock:
+            system_state[provider + "_available"] = result[provider]["available"]
+    return result
 
 
 @app.get("/v1/market/{asset}")
-def market(asset: str):
+def market(asset: str, provider_mode: str = Query(default="binance", alias="providers")):
     asset = asset.upper()
     if asset not in ASSETS:
         raise HTTPException(status_code=404, detail="Unsupported asset")
-    return {"system": "ARSALAN AI", **get_market_data(asset)}
+    return {"system": "ARSALAN AI", **get_market_data(asset, provider_mode)}
 
 
 @app.get("/v1/analysis/{asset}")
-def analysis(asset: str, timeframe: str = Query(default="1h")):
+def analysis(asset: str, timeframe: str = Query(default="1h"), provider_mode: str = Query(default="binance", alias="providers")):
     asset = asset.upper()
     if asset not in ASSETS:
         raise HTTPException(status_code=404, detail="Unsupported asset")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
-    return analyze_market(asset, timeframe)
+    return analyze_market(asset, timeframe, provider_mode=provider_mode)
 
 
 @app.get("/v1/ml/{asset}")
@@ -974,13 +1062,13 @@ def ml_analysis(asset: str, timeframe: str = Query(default="1h"), refresh: bool 
         raise HTTPException(status_code=503, detail="ML analysis unavailable")
 
 @app.get("/v1/signals")
-def signals(timeframe: str = Query(default="1h")):
+def signals(timeframe: str = Query(default="1h"), provider_mode: str = Query(default="binance", alias="providers")):
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
 
     def analyze_one(asset):
         try:
-            result = analyze_market(asset, timeframe, include_ml=False)
+            result = analyze_market(asset, timeframe, include_ml=False, provider_mode=provider_mode)
             return {
                 "asset": asset,
                 "timeframe": timeframe,
@@ -1030,9 +1118,9 @@ def system_info():
         "version": VERSION,
         "status": "operational" if state["last_error"] is None else "degraded",
         "backend": "FastAPI",
-        "primary_provider": "Binance",
-        "backup_provider": "Nobitex",
-        "fallback_scope": "live_price_only",
+        "providers": ["Binance", "Nobitex"],
+        "provider_modes": ["binance", "nobitex", "combined"],
+        "fallback_scope": "selectable_live_price_and_ohlc",
         "assets": list(ASSETS.keys()),
         "timeframes": TIMEFRAMES,
         "higher_timeframe_map": HIGHER_TIMEFRAMES,
