@@ -718,7 +718,7 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;bor
 <div class="muted" style="margin-top:14px" id="updated"></div></main>
 <script>
 const $=id=>document.getElementById(id);let candleData=[];let btcLineData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;const activePointers=new Map();let pinchState=null;
-function fmt(v){const n=Number(v);return Number.isFinite(n)?n.toLocaleString('en-US',{maximumSignificantDigits:8,useGrouping:false}):'—'}
+function fmt(v){const n=Number(v);if(!Number.isFinite(n))return '—';if(n===0)return '0';const decimals=Math.max(0,Math.min(20,11-Math.floor(Math.log10(Math.abs(n)))));return n.toFixed(decimals).replace(/(\.\d*?[1-9])0+$|\.0+$/,'$1')}
 function drawChart(marker,risk){
  if(arguments.length>0){lastMarker=marker;lastRisk=risk}
  marker=lastMarker;risk=lastRisk;
