@@ -10,19 +10,18 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-
 # ==========================================
 # ARSALAN AI - CORE ENGINE
 # ==========================================
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ARSALAN")
 
 app = FastAPI(
     title="ARSALAN AI",
-    description="Unified Intelligent Trading System",
+    description="Multi-timeframe market analysis and decision engine",
     version=VERSION
 )
 
@@ -33,57 +32,42 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 # ==========================================
 # CONFIGURATION
 # ==========================================
 
 ASSETS = {
-    "BTC": {
-        "binance": "BTCUSDT",
-        "nobitex": "BTCIRT"
-    },
-    "DOGE": {
-        "binance": "DOGEUSDT",
-        "nobitex": "DOGEIRT"
-    },
-    "ZEC": {
-        "binance": "ZECUSDT",
-        "nobitex": "ZECIRT"
-    },
-    "PEPE": {
-        "binance": "PEPEUSDT",
-        "nobitex": "PEPEIRT"
-    }
+    "BTC": {"binance": "BTCUSDT", "nobitex": "BTCIRT"},
+    "DOGE": {"binance": "DOGEUSDT", "nobitex": "DOGEIRT"},
+    "ZEC": {"binance": "ZECUSDT", "nobitex": "ZECIRT"},
+    "PEPE": {"binance": "PEPEUSDT", "nobitex": "PEPEIRT"},
 }
 
-TIMEFRAMES = [
-    "5m",
-    "15m",
-    "1h",
-    "4h",
-    "1d",
-    "1w"
-]
+TIMEFRAMES = ["5m", "15m", "1h", "4h", "1d", "1w"]
+HIGHER_TIMEFRAMES = {
+    "5m": ["15m", "1h"],
+    "15m": ["1h", "4h"],
+    "1h": ["4h", "1d"],
+    "4h": ["1d", "1w"],
+    "1d": ["1w"],
+    "1w": [],
+}
 
 BINANCE_URL = "https://api.binance.com"
 NOBITEX_URL = "https://api.nobitex.ir"
-
 TIMEOUT = 12
+KLINE_LIMIT = 250
 
 session = requests.Session()
-
-session.headers.update({
-    "User-Agent": "ARSALAN-AI/2.0"
-})
+session.headers.update({"User-Agent": f"ARSALAN-AI/{VERSION}"})
 
 state_lock = threading.Lock()
-
 system_state = {
     "last_provider": None,
     "last_success": None,
     "binance_available": None,
-    "nobitex_available": None
+    "nobitex_available": None,
+    "last_error": None,
 }
 
 
@@ -92,26 +76,20 @@ system_state = {
 # ==========================================
 
 def update_state(provider):
-
     with state_lock:
-
         system_state["last_provider"] = provider
         system_state["last_success"] = int(time.time())
-
+        system_state["last_error"] = None
         if provider == "Binance":
             system_state["binance_available"] = True
-
-        if provider == "Nobitex":
+        elif provider == "Nobitex":
             system_state["nobitex_available"] = True
 
 
 def validate_price(price):
-
     price = float(price)
-
     if not np.isfinite(price) or price <= 0:
         raise ValueError("Invalid market price")
-
     return price
 
 
@@ -120,97 +98,64 @@ def validate_price(price):
 # ==========================================
 
 def get_binance_price(symbol):
-
     response = session.get(
         f"{BINANCE_URL}/api/v3/ticker/price",
         params={"symbol": symbol},
-        timeout=TIMEOUT
+        timeout=TIMEOUT,
     )
-
     response.raise_for_status()
-
-    data = response.json()
-
-    return validate_price(data["price"])
+    return validate_price(response.json()["price"])
 
 
-def get_binance_klines(
-    symbol,
-    interval,
-    limit=200
-):
-
+def get_binance_klines(symbol, interval, limit=KLINE_LIMIT):
     response = session.get(
         f"{BINANCE_URL}/api/v3/klines",
-        params={
-            "symbol": symbol,
-            "interval": interval,
-            "limit": limit
-        },
-        timeout=TIMEOUT
+        params={"symbol": symbol, "interval": interval, "limit": limit},
+        timeout=TIMEOUT,
     )
-
     response.raise_for_status()
-
     data = response.json()
 
     if not isinstance(data, list) or len(data) < 50:
         raise ValueError("Insufficient historical market data")
 
-    frame = pd.DataFrame(
-        data,
-        columns=[
-            "open_time",
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume",
-            "close_time",
-            "quote_volume",
-            "trades",
-            "taker_buy_base",
-            "taker_buy_quote",
-            "ignore"
-        ]
-    )
+    columns = [
+        "open_time", "open", "high", "low", "close", "volume",
+        "close_time", "quote_volume", "trades", "taker_buy_base",
+        "taker_buy_quote", "ignore",
+    ]
+    frame = pd.DataFrame(data, columns=columns)
 
-    for column in [
-        "open",
-        "high",
-        "low",
-        "close",
-        "volume"
-    ]:
+    for column in ["open", "high", "low", "close", "volume"]:
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
 
-        frame[column] = pd.to_numeric(
-            frame[column],
-            errors="coerce"
-        )
+    frame["close_time"] = pd.to_numeric(frame["close_time"], errors="coerce")
+    frame = frame.dropna(subset=["open", "high", "low", "close", "volume", "close_time"])
 
-    frame = frame.dropna()
+    # Exclude the currently-forming candle so signals use closed candles only.
+    now_ms = int(time.time() * 1000)
+    frame = frame.loc[frame["close_time"] < now_ms].reset_index(drop=True)
 
     if len(frame) < 50:
-        raise ValueError("Invalid historical data")
+        raise ValueError("Insufficient closed candles after data validation")
+
+    if (frame[["open", "high", "low", "close", "volume"]] <= 0).any().any():
+        raise ValueError("Invalid non-positive candle values")
 
     return frame
 
 
 # ==========================================
-# NOBITEX BACKUP DATA
+# NOBITEX BACKUP - LIVE PRICE ONLY
 # ==========================================
 
 def get_nobitex_price(symbol):
-
     response = session.get(
         f"{NOBITEX_URL}/v2/orderbook/{symbol}",
-        timeout=TIMEOUT
+        timeout=TIMEOUT,
     )
-
     response.raise_for_status()
-
     data = response.json()
-
     bids = data.get("bids", [])
     asks = data.get("asks", [])
 
@@ -219,9 +164,8 @@ def get_nobitex_price(symbol):
 
     bid = validate_price(bids[0][0])
     ask = validate_price(asks[0][0])
-
     if ask < bid:
-        raise ValueError("Invalid orderbook")
+        raise ValueError("Invalid Nobitex orderbook")
 
     return (bid + ask) / 2
 
@@ -231,171 +175,84 @@ def get_nobitex_price(symbol):
 # ==========================================
 
 def get_market_data(asset):
-
     symbols = ASSETS[asset]
 
     try:
-
-        price = get_binance_price(
-            symbols["binance"]
-        )
-
+        price = get_binance_price(symbols["binance"])
         update_state("Binance")
-
         return {
             "asset": asset,
             "price": price,
             "currency": "USDT",
             "provider": "Binance",
             "fallback": False,
-            "timestamp": int(time.time())
+            "timestamp": int(time.time()),
         }
-
     except Exception as error:
-
-        logger.warning(
-            "Binance unavailable: %s",
-            error
-        )
-
+        logger.warning("Binance live price unavailable: %s", error)
         with state_lock:
             system_state["binance_available"] = False
+            system_state["last_error"] = str(error)
 
     try:
-
-        price = get_nobitex_price(
-            symbols["nobitex"]
-        )
-
+        price = get_nobitex_price(symbols["nobitex"])
         update_state("Nobitex")
-
         return {
             "asset": asset,
             "price": price,
             "currency": "IRT",
             "provider": "Nobitex",
             "fallback": True,
-            "timestamp": int(time.time())
+            "timestamp": int(time.time()),
         }
-
     except Exception as error:
-
-        logger.error(
-            "All market providers failed: %s",
-            error
-        )
-
+        logger.error("All live market providers failed: %s", error)
         with state_lock:
             system_state["nobitex_available"] = False
-
-        raise HTTPException(
-            status_code=503,
-            detail="All market data providers unavailable"
-        )
+            system_state["last_error"] = str(error)
+        raise HTTPException(status_code=503, detail="All live market data providers unavailable")
 
 
 # ==========================================
-# TECHNICAL ANALYSIS ENGINE
+# TECHNICAL INDICATORS
 # ==========================================
 
 def calculate_indicators(frame):
-
     close = frame["close"]
     high = frame["high"]
     low = frame["low"]
 
-    # EMA
-
-    ema_9 = close.ewm(
-        span=9,
-        adjust=False
-    ).mean()
-
-    ema_21 = close.ewm(
-        span=21,
-        adjust=False
-    ).mean()
-
-    ema_50 = close.ewm(
-        span=50,
-        adjust=False
-    ).mean()
-
-    ema_200 = close.ewm(
-        span=200,
-        adjust=False
-    ).mean()
-
-    # RSI
+    ema_9 = close.ewm(span=9, adjust=False).mean()
+    ema_21 = close.ewm(span=21, adjust=False).mean()
+    ema_50 = close.ewm(span=50, adjust=False).mean()
+    ema_200 = close.ewm(span=200, adjust=False).mean()
 
     delta = close.diff()
-
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
-
-    avg_gain = gain.ewm(
-        alpha=1 / 14,
-        min_periods=14,
-        adjust=False
-    ).mean()
-
-    avg_loss = loss.ewm(
-        alpha=1 / 14,
-        min_periods=14,
-        adjust=False
-    ).mean()
-
+    avg_gain = gain.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0, np.nan)
+    rsi = (100 - (100 / (1 + rs))).fillna(50.0)
+    rsi = rsi.mask((avg_loss == 0) & (avg_gain > 0), 100.0)
+    rsi = rsi.mask((avg_gain == 0) & (avg_loss > 0), 0.0)
 
-    rsi = 100 - (100 / (1 + rs))
-
-    # FIXED RSI FILLNA ERROR
-
-    rsi = rsi.fillna(50.0)
-
-    rsi = rsi.mask(
-        (avg_loss == 0) & (avg_gain > 0),
-        100.0
-    )
-
-    # MACD
-
-    macd_fast = close.ewm(
-        span=12,
-        adjust=False
-    ).mean()
-
-    macd_slow = close.ewm(
-        span=26,
-        adjust=False
-    ).mean()
-
+    macd_fast = close.ewm(span=12, adjust=False).mean()
+    macd_slow = close.ewm(span=26, adjust=False).mean()
     macd = macd_fast - macd_slow
-
-    signal = macd.ewm(
-        span=9,
-        adjust=False
-    ).mean()
-
-    histogram = macd - signal
-
-    # ATR
+    macd_signal = macd.ewm(span=9, adjust=False).mean()
+    histogram = macd - macd_signal
 
     previous_close = close.shift(1)
-
-    tr = pd.concat(
+    true_range = pd.concat(
         [
             high - low,
             (high - previous_close).abs(),
-            (low - previous_close).abs()
+            (low - previous_close).abs(),
         ],
-        axis=1
+        axis=1,
     ).max(axis=1)
-
-    atr = tr.ewm(
-        alpha=1 / 14,
-        adjust=False
-    ).mean()
+    atr = true_range.ewm(alpha=1 / 14, adjust=False).mean()
 
     values = {
         "price": close.iloc[-1],
@@ -405,183 +262,142 @@ def calculate_indicators(frame):
         "ema_200": ema_200.iloc[-1],
         "rsi": rsi.iloc[-1],
         "macd": macd.iloc[-1],
-        "macd_signal": signal.iloc[-1],
+        "macd_signal": macd_signal.iloc[-1],
         "macd_histogram": histogram.iloc[-1],
-        "atr": atr.iloc[-1]
+        "atr": atr.iloc[-1],
     }
 
     for key, value in values.items():
-
         values[key] = float(value)
-
         if not np.isfinite(values[key]):
-            raise ValueError(
-                f"Invalid indicator: {key}"
-            )
+            raise ValueError(f"Invalid indicator: {key}")
+
+    if values["atr"] <= 0:
+        raise ValueError("Invalid ATR value")
 
     return values
 
 
 # ==========================================
-# SIGNAL GENERATION ENGINE
+# SIGNAL AND RISK ENGINE
 # ==========================================
 
 def generate_signal(indicators):
-
     score = 0
-
     price = indicators["price"]
-
     rsi = indicators["rsi"]
 
-    # EMA TREND
-
-    if indicators["ema_9"] > indicators["ema_21"]:
-        score += 1
-
-    else:
-        score -= 1
-
-    if indicators["ema_21"] > indicators["ema_50"]:
-        score += 1
-
-    else:
-        score -= 1
-
-    if price > indicators["ema_200"]:
-        score += 1
-
-    else:
-        score -= 1
-
-    # RSI
+    score += 1 if indicators["ema_9"] > indicators["ema_21"] else -1
+    score += 1 if indicators["ema_21"] > indicators["ema_50"] else -1
+    score += 1 if price > indicators["ema_200"] else -1
 
     if 50 <= rsi < 70:
         score += 1
-
-    elif 30 < rsi < 50:
+    elif 30 < rsi < 50 or rsi >= 70:
         score -= 1
-
-    elif rsi >= 70:
-        score -= 1
-
     elif rsi <= 30:
         score += 1
 
-    # MACD
+    score += 1 if indicators["macd"] > indicators["macd_signal"] else -1
 
-    if (
-        indicators["macd"]
-        > indicators["macd_signal"]
-    ):
-        score += 1
-
-    else:
-        score -= 1
-
-    # SIGNAL
-
-    if score >= 3:
-
-        signal = "LONG"
-
-    elif score <= -3:
-
-        signal = "SHORT"
-
-    else:
-
-        signal = "WAIT"
-
-    confidence = min(
-        95,
-        int(50 + abs(score) * 9)
-    )
-
+    signal = "LONG" if score >= 3 else "SHORT" if score <= -3 else "WAIT"
     return {
         "signal": signal,
         "score": score,
-        "confidence": confidence
+        # This is a rule-score strength, not a statistical win probability.
+        "confidence": min(95, int(50 + abs(score) * 9)),
+        "confidence_type": "rule_score_strength_not_win_probability",
     }
 
 
-# ==========================================
-# RISK MANAGEMENT
-# ==========================================
+def combine_timeframe_signals(base_signal, higher_signals):
+    if not higher_signals:
+        return {
+            **base_signal,
+            "method": "single_timeframe",
+            "higher_timeframe_agreement": None,
+        }
+
+    higher_scores = [item["decision"]["score"] for item in higher_signals]
+    average_higher = sum(higher_scores) / len(higher_scores)
+    combined_score = base_signal["score"] + (0.75 * average_higher)
+
+    if combined_score >= 3.5:
+        signal = "LONG"
+    elif combined_score <= -3.5:
+        signal = "SHORT"
+    else:
+        signal = "WAIT"
+
+    matching = sum(
+        1 for item in higher_signals
+        if item["decision"]["signal"] == signal and signal != "WAIT"
+    )
+    agreement = round(matching / len(higher_signals), 2) if signal != "WAIT" else 0.0
+
+    return {
+        "signal": signal,
+        "score": round(combined_score, 2),
+        "confidence": min(95, int(50 + min(abs(combined_score), 5) * 9)),
+        "confidence_type": "rule_score_strength_not_win_probability",
+        "method": "multi_timeframe_consensus",
+        "higher_timeframe_agreement": agreement,
+        "higher_timeframe_count": len(higher_signals),
+    }
+
 
 def calculate_risk(indicators, signal):
-
     price = indicators["price"]
-
     atr = indicators["atr"]
 
     if signal == "LONG":
-
         stop_loss = price - (atr * 1.5)
-
-        target_1 = price + (atr * 2)
-
-        target_2 = price + (atr * 3)
-
-        target_3 = price + (atr * 4)
-
+        targets = [price + atr * 2, price + atr * 3, price + atr * 4]
     elif signal == "SHORT":
-
         stop_loss = price + (atr * 1.5)
-
-        target_1 = price - (atr * 2)
-
-        target_2 = price - (atr * 3)
-
-        target_3 = price - (atr * 4)
-
+        targets = [price - atr * 2, price - atr * 3, price - atr * 4]
     else:
-
-        return {
-            "entry": None,
-            "stop_loss": None,
-            "targets": []
-        }
+        return {"entry": None, "stop_loss": None, "targets": []}
 
     return {
         "entry": price,
         "stop_loss": stop_loss,
-        "targets": [
-            target_1,
-            target_2,
-            target_3
-        ]
+        "targets": targets,
+        "risk_unit_atr": 1.5,
     }
 
 
 # ==========================================
-# ANALYSIS ENGINE
+# MULTI-TIMEFRAME ANALYSIS
 # ==========================================
 
 def analyze_market(asset, timeframe):
-
     symbol = ASSETS[asset]["binance"]
 
     try:
+        base_frame = get_binance_klines(symbol, timeframe)
+        indicators = calculate_indicators(base_frame)
+        base_decision = generate_signal(indicators)
 
-        frame = get_binance_klines(
-            symbol,
-            timeframe,
-            limit=250
-        )
+        timeframe_context = []
+        for higher_timeframe in HIGHER_TIMEFRAMES[timeframe]:
+            higher_frame = get_binance_klines(symbol, higher_timeframe)
+            higher_indicators = calculate_indicators(higher_frame)
+            higher_decision = generate_signal(higher_indicators)
+            timeframe_context.append({
+                "timeframe": higher_timeframe,
+                "decision": higher_decision,
+                "price": higher_indicators["price"],
+            })
 
-        indicators = calculate_indicators(
-            frame
-        )
+        decision = combine_timeframe_signals(base_decision, timeframe_context)
+        risk = calculate_risk(indicators, decision["signal"])
 
-        signal_data = generate_signal(
-            indicators
-        )
-
-        risk = calculate_risk(
-            indicators,
-            signal_data["signal"]
-        )
+        with state_lock:
+            system_state["binance_available"] = True
+            system_state["last_provider"] = "Binance"
+            system_state["last_success"] = int(time.time())
+            system_state["last_error"] = None
 
         return {
             "system": "ARSALAN AI",
@@ -590,54 +406,39 @@ def analyze_market(asset, timeframe):
             "timeframe": timeframe,
             "provider": "Binance",
             "timestamp": int(time.time()),
-
-            "market": {
-                "price": indicators["price"]
-            },
-
+            "market": {"price": indicators["price"], "currency": "USDT"},
             "indicators": {
                 "RSI": indicators["rsi"],
-
                 "EMA_9": indicators["ema_9"],
-
                 "EMA_21": indicators["ema_21"],
-
                 "EMA_50": indicators["ema_50"],
-
                 "EMA_200": indicators["ema_200"],
-
                 "MACD": indicators["macd"],
-
                 "MACD_signal": indicators["macd_signal"],
-
-                "MACD_histogram": indicators[
-                    "macd_histogram"
-                ],
-
-                "ATR": indicators["atr"]
+                "MACD_histogram": indicators["macd_histogram"],
+                "ATR": indicators["atr"],
             },
-
-            "decision": signal_data,
-
+            "decision": decision,
+            "base_timeframe_decision": base_decision,
+            "higher_timeframes": timeframe_context,
             "risk_management": risk,
-
-            "data_status": "valid"
-
+            "data_quality": {
+                "status": "valid",
+                "closed_candles_only": True,
+                "base_candles": len(base_frame),
+                "higher_timeframes_checked": len(timeframe_context),
+            },
+            "data_status": "valid",
+            "provider_note": "Historical analysis currently requires Binance candles; Nobitex is used as live-price backup only.",
         }
 
     except Exception as error:
-
-        logger.error(
-            "Analysis failed: %s",
-            error
-        )
-
+        logger.exception("Analysis failed for %s %s", asset, timeframe)
+        with state_lock:
+            system_state["last_error"] = str(error)
         raise HTTPException(
             status_code=503,
-            detail=(
-                "Technical analysis unavailable. "
-                "Historical Binance candles are required."
-            )
+            detail="Technical analysis unavailable. Valid closed Binance candles are required for all checked timeframes.",
         )
 
 
@@ -647,176 +448,115 @@ def analyze_market(asset, timeframe):
 
 @app.get("/")
 def root():
-
     return {
         "system": "ARSALAN AI",
         "status": "online",
         "version": VERSION,
-        "description": "Unified Intelligent Trading System"
+        "description": "Multi-timeframe market analysis and decision engine",
     }
 
 
 @app.get("/health")
 def health():
-
     return {
         "status": "healthy",
         "system": "ARSALAN AI",
-        "timestamp": int(time.time())
+        "version": VERSION,
+        "timestamp": int(time.time()),
     }
 
 
 @app.get("/v1/assets")
 def get_assets():
-
-    return {
-        "assets": list(ASSETS.keys()),
-        "timeframes": TIMEFRAMES
-    }
+    return {"assets": list(ASSETS.keys()), "timeframes": TIMEFRAMES}
 
 
 @app.get("/v1/providers")
 def get_providers():
-
     with state_lock:
-
-        return {
-            "primary": "Binance",
-            "backup": "Nobitex",
-            "automatic_fallback": True,
-            "state": system_state.copy()
-        }
+        state = system_state.copy()
+    return {
+        "primary": "Binance",
+        "backup": "Nobitex",
+        "automatic_fallback": True,
+        "fallback_scope": "live_price_only",
+        "historical_analysis_provider": "Binance",
+        "state": state,
+    }
 
 
 @app.get("/v1/market/{asset}")
 def market(asset: str):
-
     asset = asset.upper()
-
     if asset not in ASSETS:
-
-        raise HTTPException(
-            status_code=404,
-            detail="Unsupported asset"
-        )
-
-    return {
-        "system": "ARSALAN AI",
-        **get_market_data(asset)
-    }
+        raise HTTPException(status_code=404, detail="Unsupported asset")
+    return {"system": "ARSALAN AI", **get_market_data(asset)}
 
 
 @app.get("/v1/analysis/{asset}")
-def analysis(
-    asset: str,
-    timeframe: str = Query(
-        default="1h"
-    )
-):
-
+def analysis(asset: str, timeframe: str = Query(default="1h")):
     asset = asset.upper()
-
     if asset not in ASSETS:
-
-        raise HTTPException(
-            status_code=404,
-            detail="Unsupported asset"
-        )
-
+        raise HTTPException(status_code=404, detail="Unsupported asset")
     if timeframe not in TIMEFRAMES:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported timeframe"
-        )
-
-    return analyze_market(
-        asset,
-        timeframe
-    )
+        raise HTTPException(status_code=400, detail="Unsupported timeframe")
+    return analyze_market(asset, timeframe)
 
 
 @app.get("/v1/signals")
-def signals(
-    timeframe: str = Query(
-        default="1h"
-    )
-):
-
+def signals(timeframe: str = Query(default="1h")):
     if timeframe not in TIMEFRAMES:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported timeframe"
-        )
+        raise HTTPException(status_code=400, detail="Unsupported timeframe")
 
     results = []
-
     for asset in ASSETS:
-
         try:
-
-            result = analyze_market(
-                asset,
-                timeframe
-            )
-
+            result = analyze_market(asset, timeframe)
             results.append({
                 "asset": asset,
                 "timeframe": timeframe,
                 "decision": result["decision"],
-                "price": result["market"]["price"]
+                "price": result["market"]["price"],
+                "provider": result["provider"],
+                "status": "available",
             })
-
         except HTTPException as error:
-
             results.append({
                 "asset": asset,
+                "timeframe": timeframe,
                 "status": "unavailable",
-                "error": error.detail
+                "error": error.detail,
             })
 
     return {
         "system": "ARSALAN AI",
+        "version": VERSION,
         "timeframe": timeframe,
         "signals": results,
-        "timestamp": int(time.time())
+        "timestamp": int(time.time()),
     }
 
 
-# ==========================================
-# SYSTEM INFORMATION
-# ==========================================
-
 @app.get("/v1/system")
 def system_info():
-
     with state_lock:
-
         state = system_state.copy()
 
     return {
         "name": "ARSALAN AI",
         "version": VERSION,
-        "status": "operational",
+        "status": "operational" if state["last_error"] is None else "degraded",
         "backend": "FastAPI",
         "primary_provider": "Binance",
         "backup_provider": "Nobitex",
+        "fallback_scope": "live_price_only",
         "assets": list(ASSETS.keys()),
         "timeframes": TIMEFRAMES,
-        "technical_indicators": [
-            "RSI",
-            "EMA",
-            "MACD",
-            "ATR"
-        ],
-        "signal_types": [
-            "LONG",
-            "SHORT",
-            "WAIT"
-        ],
+        "higher_timeframe_map": HIGHER_TIMEFRAMES,
+        "technical_indicators": ["RSI", "EMA", "MACD", "ATR"],
+        "signal_types": ["LONG", "SHORT", "WAIT"],
         "provider_state": state,
-        "timestamp": int(time.time())
+        "timestamp": int(time.time()),
     }
 
 
