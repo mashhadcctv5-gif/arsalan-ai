@@ -889,7 +889,7 @@ async function loadSignals(tf,requestId){
    return '<article class="card cardbutton '+(x.asset===$('asset').value?'active':'')+'" data-asset="'+x.asset+'" onclick="selectAsset(this.dataset.asset)">'+
      '<div class="meta"><span>'+x.asset+'</span><span class="badge">'+tf+'</span></div>'+
      '<div class="signal '+cl+'">'+sig+'</div>'+
-     '<div class="meta"><span>قیمت</span><b>'+value(x.price)+'</b></div>'+
+     '<div class="meta"><span>قیمت</span><b data-live-price="'+x.asset+'">'+value(x.price)+'</b></div>'+
      '<div class="meta"><span>قدرت تکنیکال</span><b>'+(d.confidence==null?'—':d.confidence+'/100')+'</b></div>'+
      '<div class="meta"><span>تارگت یک</span><b class="target-value">'+value(targets[0])+'</b></div>'+
      '<div class="meta"><span>استاپ</span><b class="stop-value">'+value(risk.stop_loss)+'</b></div>'+
@@ -923,6 +923,41 @@ async function loadChart(tf,requestId){
 function selectAsset(a){$('asset').value=a;refreshChart()}
 async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').value;try{await loadChart(tf,requestId)}catch(e){if(requestId!==viewRequestId)return;$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
 async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);}
+let livePricePollBusy=false;
+let livePriceLastSuccess=0;
+async function refreshLivePrices(){
+ if(livePricePollBusy)return;
+ livePricePollBusy=true;
+ try{
+  const assets=['BTC','DOGE','ZEC','PEPE'];
+  const results=await Promise.allSettled(assets.map(async asset=>{
+   const response=await fetch('/v1/market/'+asset+'?'+providerQuery().slice(1),{cache:'no-store'});
+   if(!response.ok)throw new Error('HTTP '+response.status);
+   const quote=await response.json();
+   const price=Number(quote.price);
+   if(!Number.isFinite(price)||price<=0)throw new Error('Invalid quote');
+   return {asset,price,provider:quote.provider,timestamp:Number(quote.timestamp)||Math.floor(Date.now()/1000)};
+  }));
+  let successes=0;
+  for(const result of results){
+   if(result.status!=='fulfilled')continue;
+   const q=result.value;successes++;
+   const el=document.querySelector('[data-live-price="'+q.asset+'"]');
+   if(el)el.textContent=fmt(q.price);
+   if($('asset').value===q.asset){
+    $('chartSub').textContent='قیمت زنده '+fmt(q.price)+' · '+q.provider+' · آخرین دریافت '+new Date(q.timestamp*1000).toLocaleTimeString('fa-IR');
+   }
+  }
+  if(successes){
+   livePriceLastSuccess=Date.now();
+   $('updated').textContent='آخرین دریافت موفق قیمت: '+new Date(livePriceLastSuccess).toLocaleString('fa-IR')+' · '+successes+'/4 دارایی';
+  }else{
+   $('updated').textContent='قیمت زنده دریافت نشد؛ داده قبلی ممکن است قدیمی باشد.';
+  }
+ }catch(error){
+  $('updated').textContent='خطا در دریافت قیمت زنده؛ داده قبلی ممکن است قدیمی باشد.';
+ }finally{livePricePollBusy=false}
+}
 $('tf').addEventListener('change',refreshAll);$('asset').addEventListener('change',refreshChart);
 const savedProviderMode=localStorage.getItem('arslanProviderMode')||'binance';
 $('binanceToggle').checked=savedProviderMode!=='nobitex';$('nobitexToggle').checked=savedProviderMode!=='binance';
@@ -985,7 +1020,7 @@ function toggleChartFullscreen(){
 fullscreenButton.addEventListener('click',toggleChartFullscreen);
 
 chart.addEventListener('wheel',e=>{e.preventDefault();setChartZoom(chartWindow*(e.deltaY>0?1.15:0.87),Math.max(0,Math.min(1,(e.clientX-chart.getBoundingClientRect().left)/Math.max(1,chart.clientWidth))))},{passive:false});
-window.addEventListener('resize',()=>drawChart());refreshAll();setInterval(refreshAll,60000);
+window.addEventListener('resize',()=>drawChart());refreshAll();refreshLivePrices();setInterval(refreshLivePrices,10000);setInterval(refreshAll,60000);
 </script></body></html>
 """
 
