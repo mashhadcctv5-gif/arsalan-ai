@@ -1,6 +1,7 @@
 import time
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import requests
@@ -957,11 +958,10 @@ def signals(timeframe: str = Query(default="1h")):
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
 
-    results = []
-    for asset in ASSETS:
+    def analyze_one(asset):
         try:
             result = analyze_market(asset, timeframe)
-            results.append({
+            return {
                 "asset": asset,
                 "timeframe": timeframe,
                 "decision": result["decision"],
@@ -969,14 +969,27 @@ def signals(timeframe: str = Query(default="1h")):
                 "risk_management": result["risk_management"],
                 "provider": result["provider"],
                 "status": "available",
-            })
+            }
         except HTTPException as error:
-            results.append({
+            return {
                 "asset": asset,
                 "timeframe": timeframe,
                 "status": "unavailable",
                 "error": error.detail,
-            })
+            }
+        except Exception:
+            logger.exception("Signal generation failed for %s %s", asset, timeframe)
+            return {
+                "asset": asset,
+                "timeframe": timeframe,
+                "status": "unavailable",
+                "error": "Signal generation failed",
+            }
+
+    # Analyze the four supported assets concurrently so one slow market-data
+    # request does not hold up every signal card in the dashboard.
+    with ThreadPoolExecutor(max_workers=min(4, len(ASSETS))) as executor:
+        results = list(executor.map(analyze_one, ASSETS.keys()))
 
     return {
         "system": "ARSALAN AI",
