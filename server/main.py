@@ -712,7 +712,7 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;bor
 <section class="card" style="margin-top:14px"><h3>فهرست همه سیگنال‌ها</h3><div class="muted">سیگنال‌های ضعیف و WAIT در این فهرست باقی می‌مانند و روی نمودار علامت نمی‌خورند.</div><div id="rows" class="empty">در انتظار داده</div></section>
 <div class="muted" style="margin-top:14px" id="updated"></div></main>
 <script>
-const $=id=>document.getElementById(id);let candleData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;
+const $=id=>document.getElementById(id);let candleData=[];let btcLineData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;
 function fmt(v){return Number(v).toLocaleString('en-US',{maximumFractionDigits:6})}
 function drawChart(marker,risk){
  if(arguments.length>0){lastMarker=marker;lastRisk=risk}
@@ -728,6 +728,20 @@ function drawChart(marker,risk){
  ctx.strokeStyle='#23344d';ctx.lineWidth=1;ctx.fillStyle='#8da1bb';ctx.font='11px Arial';
  for(let i=0;i<5;i++){let yy=pad.t+i*(h-pad.t-pad.b)/4;ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();let val=hi-i*range/4;ctx.fillText(fmt(val),w-pad.r+8,yy+4)}
  data.forEach((v,i)=>{const x=pad.l+i*step+step/2,up=v.close>=v.open,col=up?'#28c995':'#f16b82';ctx.strokeStyle=col;ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(x,y(v.high));ctx.lineTo(x,y(v.low));ctx.stroke();let top=y(Math.max(v.open,v.close)),bottom=y(Math.min(v.open,v.close));ctx.fillRect(x-bw/2,top,bw,Math.max(1,bottom-top))});
+ // BTC is shown as a muted, normalized trend overlay so its different price scale
+ // does not distort the selected asset's candles. Match candles by timestamp.
+ if($('asset').value!=='BTC' && btcLineData.length>1){
+   const btcByTime=new Map(btcLineData.map(v=>[v.time,v.close]));
+   const matched=data.map(v=>({time:v.time,close:btcByTime.get(v.time)})).filter(v=>Number.isFinite(v.close));
+   if(matched.length>1){
+     const bmin=Math.min(...matched.map(v=>v.close)),bmax=Math.max(...matched.map(v=>v.close));
+     const span=(bmax-bmin)||1;
+     ctx.save();ctx.globalAlpha=0.48;ctx.strokeStyle='#9aa9bd';ctx.lineWidth=1.8;ctx.setLineDash([4,4]);ctx.beginPath();
+     matched.forEach((v,i)=>{const candleIndex=data.findIndex(x=>x.time===v.time);const x=pad.l+(candleIndex+.5)*step;const normalized=0.25+0.5*((v.close-bmin)/span);const yy=pad.t+(1-normalized)*(h-pad.t-pad.b);if(i===0)ctx.moveTo(x,yy);else ctx.lineTo(x,yy)});
+     ctx.stroke();ctx.restore();
+     ctx.fillStyle='#9aa9bd';ctx.font='10px Tahoma';ctx.fillText('BTC · روند نسبی',pad.l+6,pad.t+13);
+   }
+ }
  const targetColors=['#38bdf8','#a78bfa','#f59e0b','#fb7185'];
  levels.forEach((price,i)=>{
    const yy=y(price),color=targetColors[i%targetColors.length];
@@ -752,16 +766,19 @@ async function loadSignals(tf,requestId){
 async function loadChart(tf,requestId){
  const asset=$('asset').value;$('chartTitle').textContent='نمودار '+asset+' · '+tf;
  $('markerState').textContent='در حال ارزیابی سیگنال قوی';
- const [kr,ar]=await Promise.all([fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'),fetch('/v1/analysis/'+asset+'?timeframe='+tf)]);
+ const requests=[fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'),fetch('/v1/analysis/'+asset+'?timeframe='+tf)];
+ if(asset!=='BTC')requests.push(fetch('/v1/klines/BTC?timeframe='+tf+'&limit=250'));
+ const responses=await Promise.all(requests);const [kr,ar,br]=responses;
  if(!kr.ok)throw Error('کندل‌ها: HTTP '+kr.status);if(!ar.ok)throw Error('تحلیل: HTTP '+ar.status);
- const kd=await kr.json(),a=await ar.json();if(requestId!==viewRequestId)return;candleData=kd.candles||[];
+ if(br&&!br.ok)throw Error('داده نمودار BTC: HTTP '+br.status);
+ const kd=await kr.json(),a=await ar.json(),bd=br?await br.json():null;if(requestId!==viewRequestId)return;candleData=kd.candles||[];btcLineData=bd?.candles||[];
  const d=a.decision||{},ml=a.ml_analysis||{},risk=a.risk_management||{};
  const strong=risk.status==='confirmed'&&['LONG','SHORT'].includes(d.signal);
  const marker={show:strong,signal:d.signal};
  $('markerState').textContent=strong?'سیگنال تأیید شد · چهار تارگت به شکل خط':'تارگت‌های احتمالی · چهار نقطه رنگی';
  $('markerState').className='badge '+(strong?'strong':'weak');
  $('chartSub').textContent='قیمت '+fmt(candleData[candleData.length-1]?.close||0)+' · داده بسته‌شده Binance';
- $('chartNote').textContent=strong?'سیگنال '+d.signal+' تأیید شد؛ چهار تارگت فعال به‌صورت خطوط افقی نمایش داده می‌شوند.':'چهار سطح تارگت احتمالی به‌صورت نقطه رنگی نمایش داده می‌شوند؛ با تأیید سیگنال قوی به خط افقی تبدیل خواهند شد.';
+ $('chartNote').textContent=(asset!=='BTC'?'خط کم‌رنگ BTC روند نسبی بیت‌کوین را نشان می‌دهد و مقیاس قیمت جداگانه ندارد. ':'')+(strong?'سیگنال '+d.signal+' تأیید شد؛ چهار تارگت فعال به‌صورت خطوط افقی نمایش داده می‌شوند.':'چهار سطح تارگت احتمالی به‌صورت نقطه رنگی نمایش داده می‌شوند؛ با تأیید سیگنال قوی به خط افقی تبدیل خواهند شد.');
  drawChart(marker,risk);
 }
 function selectAsset(a){$('asset').value=a;refreshChart()}
