@@ -349,8 +349,13 @@ def calculate_indicators(frame):
 
     rsi = 100 - (100 / (1 + rs))
 
-    rsi = rsi.fillna(
-        np.where(avg_gain > 0, 100, 50)
+    # FIXED RSI FILLNA ERROR
+
+    rsi = rsi.fillna(50.0)
+
+    rsi = rsi.mask(
+        (avg_loss == 0) & (avg_gain > 0),
+        100.0
     )
 
     # MACD
