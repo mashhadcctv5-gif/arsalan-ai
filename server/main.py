@@ -473,6 +473,160 @@ def analyze_market(asset, timeframe):
 
 
 
+def run_historical_backtest(frame, horizon=3, fee_bps=10, slippage_bps=5):
+    """
+    Non-overlapping, close-to-close historical test of the existing technical
+    rule engine. Signals use information available at candle close; outcomes
+    are measured only on later closed candles.
+    """
+    if len(frame) < 250:
+        raise ValueError("At least 250 closed candles are required")
+
+    data = frame.reset_index(drop=True).copy()
+    close = data["close"].astype(float)
+    high = data["high"].astype(float)
+    low = data["low"].astype(float)
+
+    ema9 = close.ewm(span=9, adjust=False).mean()
+    ema21 = close.ewm(span=21, adjust=False).mean()
+    ema50 = close.ewm(span=50, adjust=False).mean()
+    ema200 = close.ewm(span=200, adjust=False).mean()
+
+    delta = close.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    rsi = (100 - (100 / (1 + rs))).fillna(50.0)
+    rsi = rsi.mask((loss == 0) & (gain > 0), 100.0)
+    rsi = rsi.mask((gain == 0) & (loss > 0), 0.0)
+
+    macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    macd_signal = macd.ewm(span=9, adjust=False).mean()
+
+    score = pd.Series(0, index=data.index, dtype="int64")
+    score += np.where(ema9 > ema21, 1, -1)
+    score += np.where(ema21 > ema50, 1, -1)
+    score += np.where(close > ema200, 1, -1)
+    score += np.where((rsi >= 50) & (rsi < 70), 1,
+                      np.where(((rsi > 30) & (rsi < 50)) | (rsi >= 70), -1,
+                               np.where(rsi <= 30, 1, 0)))
+    score += np.where(macd > macd_signal, 1, -1)
+
+    signals = np.where(score >= 3, 1, np.where(score <= -3, -1, 0))
+    round_trip_cost = 2 * (fee_bps + slippage_bps) / 10000.0
+    trades = []
+    next_entry_index = 0
+
+    # Leave the final horizon candles out because their outcomes are unknown.
+    for index in range(200, len(data) - horizon):
+        direction = int(signals[index])
+        if direction == 0 or index < next_entry_index:
+            continue
+
+        entry = float(close.iloc[index])
+        exit_price = float(close.iloc[index + horizon])
+        if entry <= 0 or exit_price <= 0:
+            continue
+
+        gross_return = (exit_price / entry - 1.0) * direction
+        net_return = gross_return - round_trip_cost
+        trades.append({
+            "entry_time": int(float(data.iloc[index]["open_time"]) / 1000),
+            "exit_time": int(float(data.iloc[index + horizon]["close_time"]) / 1000),
+            "side": "LONG" if direction > 0 else "SHORT",
+            "entry": entry,
+            "exit": exit_price,
+            "gross_return_pct": round(gross_return * 100, 4),
+            "net_return_pct": round(net_return * 100, 4),
+            "result": "WIN" if net_return > 0 else "LOSS",
+        })
+        # One position at a time: do not count overlapping forward outcomes.
+        next_entry_index = index + horizon
+
+    if not trades:
+        return {
+            "status": "insufficient_trades",
+            "reason": "No eligible non-overlapping LONG/SHORT trades in this sample.",
+            "candles_tested": len(data) - 200 - horizon,
+            "trades": 0,
+        }
+
+    returns = np.array([item["net_return_pct"] / 100 for item in trades], dtype=float)
+    wins = returns[returns > 0]
+    losses = returns[returns <= 0]
+    gross_profit = float(wins.sum())
+    gross_loss = float(abs(losses.sum()))
+    equity = np.cumprod(1 + returns)
+    running_peak = np.maximum.accumulate(np.concatenate(([1.0], equity)))[1:]
+    drawdowns = equity / running_peak - 1
+
+    first_time = int(float(data.iloc[200]["open_time"]) / 1000)
+    last_time = int(float(data.iloc[-horizon - 1]["close_time"]) / 1000)
+    return {
+        "status": "complete",
+        "method": "historical_non_overlapping_fixed_horizon_rule_backtest",
+        "strategy": "existing technical score: LONG >= 3, SHORT <= -3",
+        "outcome_horizon_candles": horizon,
+        "candles_received": len(data),
+        "candles_tested": len(data) - 200 - horizon,
+        "period": {"start": first_time, "end": last_time},
+        "cost_assumptions": {
+            "fee_bps_per_side": fee_bps,
+            "slippage_bps_per_side": slippage_bps,
+            "round_trip_cost_pct": round(round_trip_cost * 100, 4),
+        },
+        "trades": len(trades),
+        "wins": int(len(wins)),
+        "losses": int(len(losses)),
+        "win_rate_pct": round(float(len(wins) / len(trades) * 100), 2),
+        "average_net_return_pct": round(float(returns.mean() * 100), 4),
+        "total_compounded_return_pct": round(float((equity[-1] - 1) * 100), 4),
+        "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss > 0 else None,
+        "max_drawdown_pct": round(float(drawdowns.min() * 100), 4),
+        "trade_log": trades[-100:],
+        "limitations": [
+            "This tests the technical rule engine only; it is not an ML walk-forward backtest.",
+            "Signals are evaluated at candle close and outcomes at the close after the configured horizon.",
+            "Fee and slippage are explicit assumptions; actual fills may differ.",
+            "Historical results do not guarantee future performance.",
+        ],
+    }
+
+
+@app.get("/v1/backtest/{asset}")
+def historical_backtest(
+    asset: str,
+    timeframe: str = Query(default="1h"),
+    limit: int = Query(default=1000, ge=250, le=1000),
+    horizon: int = Query(default=3, ge=1, le=20),
+    fee_bps: float = Query(default=10, ge=0, le=100),
+    slippage_bps: float = Query(default=5, ge=0, le=100),
+):
+    asset = asset.upper()
+    if asset not in ASSETS:
+        raise HTTPException(status_code=404, detail="Unsupported asset")
+    if timeframe not in TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="Unsupported timeframe")
+    try:
+        frame = get_binance_klines(ASSETS[asset]["binance"], timeframe, limit=limit)
+        report = run_historical_backtest(
+            frame, horizon=horizon, fee_bps=fee_bps, slippage_bps=slippage_bps
+        )
+        return {
+            "system": "ARSALAN AI",
+            "asset": asset,
+            "timeframe": timeframe,
+            "provider": "Binance",
+            "backtest": report,
+            "timestamp": int(time.time()),
+        }
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.exception("Backtest failed for %s %s", asset, timeframe)
+        raise HTTPException(status_code=503, detail="Historical backtest unavailable")
+
+
 @app.get("/v1/klines/{asset}")
 def klines(asset: str, timeframe: str = Query(default="1h"), limit: int = Query(default=250, ge=50, le=1000)):
     asset = asset.upper()
