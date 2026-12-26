@@ -1,4 +1,5 @@
 import time
+import os
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -59,6 +60,7 @@ HIGHER_TIMEFRAMES = {
 
 BINANCE_URL = "https://api.binance.com"
 NOBITEX_URL = "https://apiv2.nobitex.ir"
+NOBITEX_PROXY_URL = os.getenv("NOBITEX_PROXY_URL", "").strip()
 TIMEOUT = 12
 KLINE_LIMIT = 250
 
@@ -153,8 +155,15 @@ def get_binance_klines(symbol, interval, limit=KLINE_LIMIT):
 # NOBITEX BACKUP - LIVE PRICE ONLY
 # ==========================================
 
+def nobitex_get(url, **kwargs):
+    # Nobitex public API requires Iranian egress IPs. An optional Iran-based
+    # HTTP(S) proxy can be configured through Railway variable NOBITEX_PROXY_URL.
+    proxies = {"http": NOBITEX_PROXY_URL, "https": NOBITEX_PROXY_URL} if NOBITEX_PROXY_URL else None
+    return session.get(url, proxies=proxies, **kwargs)
+
+
 def get_nobitex_price(symbol):
-    response = session.get(f"{NOBITEX_URL}/v3/orderbook/{symbol}", timeout=TIMEOUT)
+    response = nobitex_get(f"{NOBITEX_URL}/v3/orderbook/{symbol}", timeout=TIMEOUT)
     response.raise_for_status()
     data = response.json()
     bids, asks = data.get("bids", []), data.get("asks", [])
@@ -182,7 +191,7 @@ def get_nobitex_klines(symbol, timeframe, limit=KLINE_LIMIT):
     step = 86400 if daily else seconds
     end = int(time.time())
     start = end - step * min(limit * (7 if daily else 1) + 10, 5000)
-    response = session.get(
+    response = nobitex_get(
         f"{NOBITEX_URL}/market/udf/history",
         params={"symbol": symbol, "resolution": NOBITEX_RESOLUTION[timeframe], "from": start, "to": end},
         timeout=TIMEOUT,
@@ -803,7 +812,7 @@ let providerMode='binance';
 function selectedProviderMode(){const b=$('binanceToggle').checked,n=$('nobitexToggle').checked;if(b&&n)return 'combined';if(n)return 'nobitex';return 'binance'}
 function providerQuery(){return '&providers='+encodeURIComponent(providerMode)}
 function syncProviderMode(){if(!$('binanceToggle').checked&&!$('nobitexToggle').checked){$('binanceToggle').checked=true}providerMode=selectedProviderMode();localStorage.setItem('arslanProviderMode',providerMode);refreshAll()}
-async function refreshProviderHealth(){try{const r=await fetch('/v1/providers/health');if(!r.ok)throw Error('health');const h=await r.json();$('binanceLamp').className='provider-lamp '+(h.binance?.available?'on':'off');$('nobitexLamp').className='provider-lamp '+(h.nobitex?.available?'on':'off');$('binanceLamp').title=h.binance?.available?'متصل':'قطع یا ناقص';$('nobitexLamp').title=h.nobitex?.available?'متصل':'قطع یا ناقص'}catch(e){$('binanceLamp').className='provider-lamp off';$('nobitexLamp').className='provider-lamp off'}}
+async function refreshProviderHealth(){try{const r=await fetch('/v1/providers/health');if(!r.ok)throw Error('health');const h=await r.json();$('binanceLamp').className='provider-lamp '+(h.binance?.available?'on':'off');$('nobitexLamp').className='provider-lamp '+(h.nobitex?.available?'on':'off');$('binanceLamp').title=h.binance?.available?'متصل':'قطع یا ناقص';$('nobitexLamp').title=h.nobitex?.available?'متصل':(h.nobitex?.iran_proxy_configured?'خطای اتصال نوبیتکس':'برای نوبیتکس IP ایران لازم است')}catch(e){$('binanceLamp').className='provider-lamp off';$('nobitexLamp').className='provider-lamp off'}}
 let candleData=[];let btcLineData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;const activePointers=new Map();let pinchState=null;
 function fmt(v){const n=Number(v);if(!Number.isFinite(n))return '—';if(n===0)return '0';const decimals=Math.max(0,Math.min(20,11-Math.floor(Math.log10(Math.abs(n)))));return n.toFixed(decimals).replace(/(\.\d*?[1-9])0+$|\.0+$/,'$1')}
 function drawChart(marker,risk){
@@ -1032,6 +1041,8 @@ def provider_health():
             checks = list(executor.map(lambda asset: check_one(provider, asset), ASSETS.keys()))
         result[provider] = {"available": all(x["available"] for x in checks),
                             "assets": checks, "checked_at": int(time.time())}
+        if provider == "nobitex":
+            result[provider]["iran_proxy_configured"] = bool(NOBITEX_PROXY_URL)
         with state_lock:
             system_state[provider + "_available"] = result[provider]["available"]
     return result
