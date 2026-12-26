@@ -417,6 +417,9 @@ def analyze_market(asset, timeframe):
         candidate_signal = decision["signal"]
         if candidate_signal not in ("LONG", "SHORT"):
             candidate_signal = decision.get("technical_signal", base_decision["signal"])
+        # Keep four preview target levels visible even while the final decision is WAIT.
+        if candidate_signal not in ("LONG", "SHORT"):
+            candidate_signal = "LONG" if float(decision.get("score") or base_decision["score"]) >= 0 else "SHORT"
         risk = calculate_risk(indicators, candidate_signal)
         ml_agreement = float(ml_result.get("model_agreement") or 0)
         targets_confirmed = (
@@ -695,7 +698,7 @@ button{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap}
 .meta{display:flex;justify-content:space-between;gap:8px;margin-top:8px;color:#a8b7cc;font-size:12px}
 .cardbutton{cursor:pointer;text-align:right}.cardbutton.active{border-color:#60a5fa;box-shadow:0 0 0 1px #60a5fa}
 .chartbox{margin-top:16px}.charthead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
-canvas{width:100%;height:380px;display:block;margin-top:12px;background:#0b1628;border-radius:10px}
+canvas{width:100%;height:380px;display:block;margin-top:12px;background:#0b1628;border-radius:10px;touch-action:pan-y;cursor:grab}
 table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;border-bottom:1px solid #263852;text-align:right;font-size:12px}
 .badge{border-radius:20px;padding:5px 9px;background:#1d2b42}.empty{padding:18px;text-align:center;color:#91a2ba}
 .strong{color:#36d399}.weak{color:#fbbf24}
@@ -709,13 +712,16 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;bor
 <section class="card" style="margin-top:14px"><h3>فهرست همه سیگنال‌ها</h3><div class="muted">سیگنال‌های ضعیف و WAIT در این فهرست باقی می‌مانند و روی نمودار علامت نمی‌خورند.</div><div id="rows" class="empty">در انتظار داده</div></section>
 <div class="muted" style="margin-top:14px" id="updated"></div></main>
 <script>
-const $=id=>document.getElementById(id);let candleData=[];let viewRequestId=0;
+const $=id=>document.getElementById(id);let candleData=[];let viewRequestId=0;let chartWindow=100,chartOffset=0,lastMarker=null,lastRisk=null,dragStart=null;
 function fmt(v){return Number(v).toLocaleString('en-US',{maximumFractionDigits:6})}
 function drawChart(marker,risk){
+ if(arguments.length>0){lastMarker=marker;lastRisk=risk}
+ marker=lastMarker;risk=lastRisk;
  const c=$('priceChart'),ctx=c.getContext('2d'),dpr=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
  c.width=Math.floor(w*dpr);c.height=Math.floor(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
  if(!candleData.length){ctx.fillStyle='#91a2ba';ctx.fillText('داده نمودار در دسترس نیست',20,30);return}
- const data=candleData.slice(-100),pad={l:12,r:82,t:18,b:24};
+ const end=Math.max(1,candleData.length-chartOffset),start=Math.max(0,end-chartWindow);
+ const data=candleData.slice(start,end),pad={l:12,r:82,t:18,b:24};
  const levels=(risk&&Array.isArray(risk.targets))?risk.targets:[];
  const lo=Math.min(...data.map(x=>x.low),...levels),hi=Math.max(...data.map(x=>x.high),...levels),range=(hi-lo)||1;
  const y=v=>pad.t+(hi-v)/range*(h-pad.t-pad.b),step=(w-pad.l-pad.r)/data.length,bw=Math.max(2,step*.62);
@@ -762,7 +768,13 @@ function selectAsset(a){$('asset').value=a;refreshChart()}
 async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').value;try{await loadChart(tf,requestId)}catch(e){if(requestId!==viewRequestId)return;$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
 async function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);}
 $('tf').addEventListener('change',refreshAll);$('asset').addEventListener('change',refreshChart);
-window.addEventListener('resize',()=>drawChart(null,null));refreshAll();setInterval(refreshAll,60000);
+const chart=$('priceChart');
+chart.addEventListener('pointerdown',e=>{dragStart={x:e.clientX,offset:chartOffset};chart.setPointerCapture(e.pointerId);chart.style.cursor='grabbing'});
+chart.addEventListener('pointermove',e=>{if(!dragStart)return;const delta=dragStart.x-e.clientX;const step=chart.clientWidth/chartWindow;chartOffset=Math.max(0,Math.min(Math.max(0,candleData.length-chartWindow),Math.round(dragStart.offset+delta/Math.max(1,step))));drawChart()});
+function endChartDrag(){dragStart=null;chart.style.cursor='grab'}
+chart.addEventListener('pointerup',endChartDrag);chart.addEventListener('pointercancel',endChartDrag);
+chart.addEventListener('wheel',e=>{e.preventDefault();const factor=e.deltaY>0?1.15:0.87;chartWindow=Math.max(25,Math.min(250,Math.round(chartWindow*factor)));chartOffset=Math.min(chartOffset,Math.max(0,candleData.length-chartWindow));drawChart()},{passive:false});
+window.addEventListener('resize',()=>drawChart());refreshAll();setInterval(refreshAll,60000);
 </script></body></html>
 """
 
