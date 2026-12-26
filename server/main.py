@@ -472,52 +472,114 @@ def analyze_market(asset, timeframe):
 # ==========================================
 
 
+
+@app.get("/v1/klines/{asset}")
+def klines(asset: str, timeframe: str = Query(default="1h"), limit: int = Query(default=250, ge=50, le=1000)):
+    asset = asset.upper()
+    if asset not in ASSETS:
+        raise HTTPException(status_code=404, detail="Unsupported asset")
+    if timeframe not in TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="Unsupported timeframe")
+    try:
+        frame = get_binance_klines(ASSETS[asset]["binance"], timeframe, limit=limit)
+        candles = []
+        for _, row in frame.iterrows():
+            candles.append({
+                "time": int(float(row["open_time"]) / 1000),
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+                "volume": float(row["volume"]),
+            })
+        return {
+            "system": "ARSALAN AI",
+            "asset": asset,
+            "timeframe": timeframe,
+            "provider": "Binance",
+            "candles": candles,
+            "count": len(candles),
+            "closed_candles_only": True,
+        }
+    except Exception as error:
+        logger.exception("Candle data unavailable for %s %s", asset, timeframe)
+        raise HTTPException(status_code=503, detail="Closed Binance candles unavailable")
+
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard():
     return """
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
+<!doctype html><html lang="fa" dir="rtl"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ARSALAN AI | داشبورد</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e5edf8;font-family:Tahoma,Arial,sans-serif}
-main{max-width:1100px;margin:auto;padding:22px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-h1{font-size:23px;margin:4px 0}.muted{color:#91a2ba;font-size:13px}
+*{box-sizing:border-box}body{margin:0;background:#09111f;color:#e5edf8;font-family:Tahoma,Arial,sans-serif}
+main{max-width:1180px;margin:auto;padding:18px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:23px;margin:4px 0}.muted{color:#91a2ba;font-size:12px}
 select,button{background:#172338;color:#e5edf8;border:1px solid #30425d;border-radius:9px;padding:10px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:18px}
-.card{background:#111d30;border:1px solid #263852;border-radius:14px;padding:15px}
-.signal{font-size:23px;font-weight:bold;margin:10px 0}.LONG{color:#36d399}.SHORT{color:#fb7185}.WAIT{color:#fbbf24}
-.meta{display:flex;justify-content:space-between;margin-top:9px;color:#a8b7cc;font-size:13px}
-#chartSignals{margin-top:22px}.empty{padding:18px;text-align:center;color:#91a2ba}
-table{width:100%;border-collapse:collapse}td,th{padding:12px;border-bottom:1px solid #263852;text-align:right;font-size:13px}
-.badge{border-radius:20px;padding:5px 9px;background:#1d2b42}
-</style></head>
-<body><main>
-<header><div><h1>ARSALAN AI</h1><div class="muted">پنل سیگنال‌ها · نمایش سیگنال‌های قوی روی چارت در مرحله بعد</div></div>
-<div><select id="tf"><option>5m</option><option>15m</option><option selected>1h</option><option>4h</option><option>1d</option><option>1w</option></select> <button onclick="loadSignals()">به‌روزرسانی</button></div></header>
+button{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:16px}
+.card{background:#111d30;border:1px solid #263852;border-radius:13px;padding:14px}
+.signal{font-size:22px;font-weight:bold;margin:8px 0}.LONG{color:#36d399}.SHORT{color:#fb7185}.WAIT{color:#fbbf24}
+.meta{display:flex;justify-content:space-between;gap:8px;margin-top:8px;color:#a8b7cc;font-size:12px}
+.cardbutton{cursor:pointer;text-align:right}.cardbutton.active{border-color:#60a5fa;box-shadow:0 0 0 1px #60a5fa}
+.chartbox{margin-top:16px}.charthead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
+canvas{width:100%;height:380px;display:block;margin-top:12px;background:#0b1628;border-radius:10px}
+table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:11px;border-bottom:1px solid #263852;text-align:right;font-size:12px}
+.badge{border-radius:20px;padding:5px 9px;background:#1d2b42}.empty{padding:18px;text-align:center;color:#91a2ba}
+.strong{color:#36d399}.weak{color:#fbbf24}
+@media(max-width:600px){main{padding:12px}canvas{height:300px}}
+</style></head><body><main>
+<header><div><h1>ARSALAN AI</h1><div class="muted">سامانه تحلیل چندبازه‌ای و پایش سیگنال‌ها</div></div>
+<div class="toolbar"><select id="tf"><option>5m</option><option>15m</option><option selected>1h</option><option>4h</option><option>1d</option><option>1w</option></select><button onclick="refreshAll()">به‌روزرسانی</button></div></header>
 <section class="grid" id="cards"><div class="card empty">در حال دریافت سیگنال‌ها...</div></section>
-<section class="card" id="chartSignals"><h3>سیگنال‌های قابل مشاهده</h3><div class="muted">همه سیگنال‌ها اینجا فهرست می‌شوند؛ فعلاً هیچ درصد احتمال برد تأییدنشده‌ای نمایش داده نمی‌شود.</div><div id="rows" class="empty">در انتظار داده</div></section>
-<div class="muted" style="margin-top:16px" id="updated"></div>
-</main><script>
-async function loadSignals(){
- const cards=document.getElementById('cards'),rows=document.getElementById('rows');
- cards.innerHTML='<div class="card empty">در حال دریافت...</div>';
- try{
-  const tf=document.getElementById('tf').value;
-  const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf));
-  if(!r.ok)throw new Error('HTTP '+r.status);
-  const data=await r.json(); const list=data.signals||[];
-  cards.innerHTML=list.map(x=>{
-   const d=x.decision||{},sig=d.signal||'UNAVAILABLE';
-   const cls=['LONG','SHORT','WAIT'].includes(sig)?sig:'WAIT';
-   return '<article class="card"><div class="meta"><span>'+x.asset+'</span><span class="badge">'+tf+'</span></div><div class="signal '+cls+'">'+sig+'</div><div class="meta"><span>قیمت</span><b>'+ (x.price==null?'—':Number(x.price).toLocaleString())+'</b></div><div class="meta"><span>امتیاز</span><b>'+ (d.score??'—')+'</b></div><div class="meta"><span>توافق تایم‌فریم</span><b>'+ (d.higher_timeframe_agreement==null?'نامشخص':Math.round(d.higher_timeframe_agreement*100)+'٪')+'</b></div><div class="meta"><span>مبنای تصمیم</span><b>'+ (d.decision_basis||'تحلیل تکنیکال')+'</b></div></article>';
-  }).join('')||'<div class="card empty">سیگنالی موجود نیست</div>';
-  rows.innerHTML='<table><thead><tr><th>دارایی</th><th>سیگنال</th><th>قیمت</th><th>وضعیت</th></tr></thead><tbody>'+list.map(x=>'<tr><td>'+x.asset+'</td><td class="'+((x.decision||{}).signal||'WAIT')+'">'+((x.decision||{}).signal||'—')+'</td><td>'+(x.price==null?'—':Number(x.price).toLocaleString())+'</td><td>'+(x.status||'—')+'</td></tr>').join('')+'</tbody></table>';
-  document.getElementById('updated').textContent='آخرین به‌روزرسانی: '+new Date().toLocaleString('fa-IR');
- }catch(e){cards.innerHTML='<div class="card empty">خطا در دریافت سیگنال‌ها: '+e.message+'</div>';rows.textContent='سرویس سیگنال در دسترس نیست.'}
+<section class="card chartbox"><div class="charthead"><div><b id="chartTitle">نمودار BTC</b><div class="muted" id="chartSub">کندل‌های بسته‌شده Binance</div></div><div class="toolbar"><select id="asset"><option>BTC</option><option>DOGE</option><option>ZEC</option><option>PEPE</option></select><span class="badge" id="markerState">در حال بررسی قدرت سیگنال</span></div></div>
+<canvas id="priceChart" width="1100" height="380"></canvas><div class="muted" id="chartNote">علامت روی نمودار فقط برای سیگنال قوی و هم‌جهت با مدل هوش مصنوعی نمایش داده می‌شود.</div></section>
+<section class="card" style="margin-top:14px"><h3>فهرست همه سیگنال‌ها</h3><div class="muted">سیگنال‌های ضعیف و WAIT در این فهرست باقی می‌مانند و روی نمودار علامت نمی‌خورند.</div><div id="rows" class="empty">در انتظار داده</div></section>
+<div class="muted" style="margin-top:14px" id="updated"></div></main>
+<script>
+const $=id=>document.getElementById(id);let candleData=[];
+function fmt(v){return Number(v).toLocaleString('en-US',{maximumFractionDigits:6})}
+function drawChart(marker){
+ const c=$('priceChart'),ctx=c.getContext('2d'),dpr=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
+ c.width=Math.floor(w*dpr);c.height=Math.floor(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ if(!candleData.length){ctx.fillStyle='#91a2ba';ctx.fillText('داده نمودار در دسترس نیست',20,30);return}
+ const data=candleData.slice(-100),pad={l:12,r:82,t:18,b:24};
+ const lo=Math.min(...data.map(x=>x.low)),hi=Math.max(...data.map(x=>x.high)),range=(hi-lo)||1;
+ const y=v=>pad.t+(hi-v)/range*(h-pad.t-pad.b),step=(w-pad.l-pad.r)/data.length,bw=Math.max(2,step*.62);
+ ctx.strokeStyle='#23344d';ctx.lineWidth=1;ctx.fillStyle='#8da1bb';ctx.font='11px Arial';
+ for(let i=0;i<5;i++){let yy=pad.t+i*(h-pad.t-pad.b)/4;ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();let val=hi-i*range/4;ctx.fillText(fmt(val),w-pad.r+8,yy+4)}
+ data.forEach((v,i)=>{const x=pad.l+i*step+step/2,up=v.close>=v.open,col=up?'#28c995':'#f16b82';ctx.strokeStyle=col;ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(x,y(v.high));ctx.lineTo(x,y(v.low));ctx.stroke();let top=y(Math.max(v.open,v.close)),bottom=y(Math.min(v.open,v.close));ctx.fillRect(x-bw/2,top,bw,Math.max(1,bottom-top))});
+ if(marker&&marker.show){const v=data[data.length-1],x=pad.l+(data.length-.5)*step,yy=marker.signal==='LONG'?y(v.low)-16:y(v.high)+16;ctx.fillStyle=marker.signal==='LONG'?'#36d399':'#fb7185';ctx.beginPath();ctx.arc(x,yy,7,0,Math.PI*2);ctx.fill();ctx.font='bold 12px Tahoma';ctx.fillText(marker.signal==='LONG'?'▲ LONG':'▼ SHORT',Math.max(8,x-65),marker.signal==='LONG'?yy-12:yy+22)}
+ const last=data[data.length-1];ctx.fillStyle='#dbeafe';ctx.fillText('آخرین قیمت: '+fmt(last.close),pad.l, h-6);
 }
-loadSignals();setInterval(loadSignals,60000);
+async function loadSignals(){
+ const tf=$('tf').value;const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf));if(!r.ok)throw Error('سیگنال‌ها: HTTP '+r.status);const data=await r.json(),list=data.signals||[];
+ $('cards').innerHTML=list.map(x=>{const d=x.decision||{},sig=d.signal||'UNAVAILABLE',cl=['LONG','SHORT','WAIT'].includes(sig)?sig:'WAIT';return '<article class="card cardbutton '+(x.asset===$('asset').value?'active':'')+'" onclick="selectAsset(\''+x.asset+'\')"><div class="meta"><span>'+x.asset+'</span><span class="badge">'+tf+'</span></div><div class="signal '+cl+'">'+sig+'</div><div class="meta"><span>قیمت</span><b>'+(x.price==null?'—':fmt(x.price))+'</b></div><div class="meta"><span>قدرت تکنیکال</span><b>'+(d.confidence==null?'—':d.confidence+'/100')+'</b></div><div class="meta"><span>توافق تایم‌فریم</span><b>'+(d.higher_timeframe_agreement==null?'—':Math.round(d.higher_timeframe_agreement*100)+'٪')+'</b></div></article>'}).join('');
+ $('rows').innerHTML='<table><thead><tr><th>دارایی</th><th>تایم‌فریم</th><th>سیگنال</th><th>امتیاز</th><th>توافق بالاتر</th><th>وضعیت</th></tr></thead><tbody>'+list.map(x=>{const d=x.decision||{};return '<tr><td>'+x.asset+'</td><td>'+tf+'</td><td class="'+(d.signal||'WAIT')+'">'+(d.signal||'—')+'</td><td>'+(d.score??'—')+'</td><td>'+(d.higher_timeframe_agreement==null?'—':Math.round(d.higher_timeframe_agreement*100)+'٪')+'</td><td>'+(x.status==='available'?'آماده':'ناموجود')+'</td></tr>'}).join('')+'</tbody></table>';
+ $('updated').textContent='آخرین به‌روزرسانی: '+new Date().toLocaleString('fa-IR');
+}
+async function loadChart(){
+ const asset=$('asset').value,tf=$('tf').value;$('chartTitle').textContent='نمودار '+asset+' · '+tf;
+ $('markerState').textContent='در حال ارزیابی سیگنال قوی';
+ const [kr,ar]=await Promise.all([fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'),fetch('/v1/analysis/'+asset+'?timeframe='+tf)]);
+ if(!kr.ok)throw Error('کندل‌ها: HTTP '+kr.status);if(!ar.ok)throw Error('تحلیل: HTTP '+ar.status);
+ const kd=await kr.json(),a=await ar.json();candleData=kd.candles||[];
+ const d=a.decision||{},ml=a.ml_analysis||{};
+ const strong=['LONG','SHORT'].includes(d.signal)&&Number(d.confidence)>=75&&Number(d.higher_timeframe_agreement)>=0.5&&d.decision_basis==='technical_and_ml_agreement'&&ml.status==='trained'&&Number(ml.model_agreement)>=0.67;
+ const marker={show:strong,signal:d.signal};
+ $('markerState').textContent=strong?'سیگنال قوی · روی نمودار نمایش داده شد':'سیگنال قوی تأیید نشد · بدون علامت';
+ $('markerState').className='badge '+(strong?'strong':'weak');
+ $('chartSub').textContent='قیمت '+fmt(candleData[candleData.length-1]?.close||0)+' · داده بسته‌شده Binance';
+ $('chartNote').textContent=strong?'سیگنال '+d.signal+' با قدرت '+d.confidence+'/100 و توافق مدل '+Math.round(ml.model_agreement*100)+'٪ روی آخرین کندل علامت‌گذاری شد.':'برای جلوگیری از شلوغی، فقط سیگنالی با قدرت حداقل ۷۵، توافق تایم‌فریم حداقل ۵۰٪ و تأیید مدل‌ها روی نمودار می‌آید.';
+ drawChart(marker);
+}
+function selectAsset(a){$('asset').value=a;refreshChart()}
+async function refreshChart(){try{await loadChart()}catch(e){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
+async function refreshAll(){try{await loadSignals();await loadChart()}catch(e){$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}}
+$('tf').addEventListener('change',refreshAll);$('asset').addEventListener('change',refreshChart);
+window.addEventListener('resize',()=>drawChart(null));refreshAll();setInterval(refreshAll,60000);
 </script></body></html>
 """
 
