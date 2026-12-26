@@ -6,6 +6,7 @@ COPY server/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server/main.py .
+COPY server/ml_engine.py .
 
 EXPOSE 8080
 
