@@ -36,9 +36,6 @@ class MainActivity : Activity() {
                     val url = request?.url ?: return false
                     return url.scheme != "https" || url.host != "arslan-server-production.up.railway.app"
                 }
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    root.removeView(progress)
-                }
             }
             webChromeClient = WebChromeClient()
         }
