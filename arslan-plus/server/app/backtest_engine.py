@@ -100,7 +100,7 @@ def _metrics(name: str, position: np.ndarray, close: np.ndarray,
 
 
 def compare_strategies(candles: list[dict[str, Any]], timeframe: str,
-                       fee_bps: float = 10.0, slippage_bps: float = 5.0) -> dict[str, Any]:
+                       fee_bps: float = 5.0, slippage_bps: float = 5.0) -> dict[str, Any]:
     if len(candles) < 500:
         return {"status": "insufficient_history", "required_candles": 500,
                 "received_candles": len(candles), "decision": "WAIT"}
