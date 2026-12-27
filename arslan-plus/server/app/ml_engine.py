@@ -272,7 +272,7 @@ def _models():
 
 
 
-def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None, confidence_threshold=ENTRY_CONFIDENCE_THRESHOLD):
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None, confidence_threshold=ENTRY_CONFIDENCE_THRESHOLD, target_atr=1.5):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
     low = np.asarray([float(v["low"]) for v in candles])
@@ -467,6 +467,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                         cost_aware_threshold, stop_loss_atr,
                         regimes[validation_start:validation_end],
                         max_index=int(indices[validation_end - 1]),
+                        target_atr=target_atr,
                     ),
                 })
                 details.append({
@@ -536,6 +537,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     float(fee_bps_per_side), float(slippage_bps_per_side),
                     cost_aware_threshold, stop_loss_atr, fold_regimes,
                     max_index=inner_max_index, confidence_threshold=candidate_threshold,
+                    target_atr=target_atr,
                 )
                 trades = int(candidate_trade.get("trades", 0))
                 pf = candidate_trade.get("profit_factor")
@@ -576,6 +578,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                         cost_aware_threshold, stop_loss_atr, regimes[start:end],
                         max_index=int(indices[end - 1]),
                         confidence_threshold=entry_confidence_threshold,
+                        target_atr=target_atr,
                     ),
                 })
             trading = _oof_trade_metrics(
@@ -584,6 +587,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 cost_aware_threshold, stop_loss_atr, fold_regimes,
                 max_index=inner_max_index,
                 confidence_threshold=entry_confidence_threshold,
+                target_atr=target_atr,
             )
             reports[name] = {
                 "oof_trading": trading,
@@ -706,6 +710,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             regimes[holdout_start:holdout_end], selected_regimes,
             max_index=int(indices[holdout_end - 1]),
             confidence_threshold=float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
+            target_atr=float(target_atr),
         )
     outer_holdout = winner_report["fold_metrics"][2]
     candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
@@ -834,6 +839,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "round_trip_cost_bps": round_trip_cost_bps,
             "cost_buffer_bps": float(cost_buffer_bps),
             "stop_loss_atr": float(stop_loss_atr),
+            "target_atr": float(target_atr),
             "label_method": "first_touch_symmetric_max_1.5_ATR_or_cost_aware_neutral_band_with_conservative_same_candle_tie",
             "expiry_fallback": "cost_adjusted_close_return",
         },
