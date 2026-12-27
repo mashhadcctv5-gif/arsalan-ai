@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from typing import Any
+from pathlib import Path
+import hashlib
+
+import joblib
 
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
@@ -97,7 +101,8 @@ def _models():
 
 
 def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
-                       neutral_threshold: float = 0.002) -> dict[str, Any]:
+                       neutral_threshold: float = 0.002,
+                       artifact_path: str | None = None) -> dict[str, Any]:
     if len(candles) < 220:
         return {"status": "insufficient_history", "required_candles": 220,
                 "received_candles": len(candles), "decision": "WAIT"}
@@ -145,6 +150,13 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     winner = min(fitted, key=lambda key: fitted[key][1])
     final_model = _models()[winner]
     final_model.fit(x, y)
+    artifact = None
+    if artifact_path:
+        target = Path(artifact_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump(final_model, target)
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        artifact = {"path": str(target), "sha256": digest, "role": "research_candidate"}
     # The latest candle has no future label; calculate its features from data
     # available up to and including that candle only.
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
@@ -180,6 +192,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        "test_samples": int(len(y_test)), "no_random_shuffle": True},
         "models": reports,
         "selected_model": winner,
+        "model_artifact": artifact,
         "latest_probabilities": probabilities,
         "latest_class": direction,
         "confidence": confidence,
