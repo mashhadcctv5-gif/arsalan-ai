@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
+from itertools import product
 import hashlib
 import re
 
@@ -365,6 +366,12 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
     }
 
 
+def _apply_class_bias(probabilities: np.ndarray, bias: list[float] | tuple[float, ...]) -> np.ndarray:
+    adjusted = np.asarray(probabilities, dtype=float) * np.asarray(bias, dtype=float)[None, :]
+    adjusted = np.clip(adjusted, 1e-12, None)
+    return adjusted / adjusted.sum(axis=1, keepdims=True)
+
+
 def _apply_temperature(probabilities: np.ndarray, temperature: float) -> np.ndarray:
     values = np.log(np.clip(np.asarray(probabilities, dtype=float), 1e-12, 1.0)) / float(temperature)
     values -= np.max(values, axis=1, keepdims=True)
@@ -471,10 +478,37 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     "validation_end_index": int(indices[validation_end - 1]),
                 })
 
-            # Select probability temperature on inner fold 2; fold 3 remains untouched.
-            temperature = 1.0
+            # Calibrate class priors on inner folds, then fit a scalar temperature.
+            # Fold 3 is never used to choose either calibration parameter.
+            class_bias = [1.0, 1.0, 1.0]
             if len(fold_probabilities) >= 2:
-                p2, y2 = fold_probabilities[1], fold_y[1]
+                p1, p2 = fold_probabilities[0], fold_probabilities[1]
+                y1, y2 = fold_y[0], fold_y[1]
+                raw_loss2 = float(log_loss(y2, p2, labels=class_order))
+                raw_ba2 = float(balanced_accuracy_score(y2, class_order[np.argmax(p2, axis=1)]))
+                bias_candidates = []
+                for bias_tuple in product((0.7, 0.85, 1.0, 1.15, 1.3), repeat=3):
+                    calibrated1 = _apply_class_bias(p1, bias_tuple)
+                    bias_candidates.append((
+                        float(log_loss(y1, calibrated1, labels=class_order)),
+                        bias_tuple,
+                    ))
+                bias_candidates.sort(key=lambda item: item[0])
+                best_bias_loss, best_bias = raw_loss2, class_bias
+                for _, bias_tuple in bias_candidates[:20]:
+                    calibrated2 = _apply_class_bias(p2, bias_tuple)
+                    candidate_loss = float(log_loss(y2, calibrated2, labels=class_order))
+                    candidate_ba = float(balanced_accuracy_score(y2, class_order[np.argmax(calibrated2, axis=1)]))
+                    if candidate_ba >= raw_ba2 - 0.005 and candidate_loss < best_bias_loss - 0.001:
+                        best_bias_loss, best_bias = candidate_loss, list(bias_tuple)
+                class_bias = best_bias
+
+            biased_fold_probabilities = [
+                _apply_class_bias(probabilities, class_bias) for probabilities in fold_probabilities
+            ]
+            temperature = 1.0
+            if len(biased_fold_probabilities) >= 2:
+                p2, y2 = biased_fold_probabilities[1], fold_y[1]
                 raw_loss = float(log_loss(y2, p2, labels=class_order))
                 raw_ba = float(balanced_accuracy_score(y2, class_order[np.argmax(p2, axis=1)]))
                 best_loss, best_temperature = raw_loss, 1.0
@@ -487,7 +521,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 temperature = best_temperature
 
             adjusted_fold_probabilities = [
-                _apply_temperature(probabilities, temperature) for probabilities in fold_probabilities
+                _apply_temperature(probabilities, temperature) for probabilities in biased_fold_probabilities
             ]
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(adjusted_fold_probabilities)
@@ -549,6 +583,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "balanced_accuracy": float(balanced_accuracy_score(observed_y, predicted)),
                 "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
                 "temperature": float(temperature),
+                "class_bias": list(class_bias),
                 "entry_confidence_threshold": float(entry_confidence_threshold),
                 "test_samples": int(len(observed_y)),
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
@@ -641,6 +676,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
+    final_model.arslan_class_bias_ = list(winner_report.get("class_bias", [1.0, 1.0, 1.0]))
     final_model.arslan_temperature_ = float(winner_report.get("temperature", 1.0))
     final_model.arslan_confidence_threshold_ = float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD))
     inner_regime_stats = aggregate_inner_regimes(winner)
@@ -711,6 +747,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "approval_fold": 3,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
         "temperature": float(winner_report.get("temperature", 1.0)),
+        "class_bias": list(winner_report.get("class_bias", [1.0, 1.0, 1.0])),
         "entry_confidence_threshold": float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
         "regime_filter_applied": bool(selected_regimes),
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
@@ -765,6 +802,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
 ]])
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
+    proba = _apply_class_bias(np.asarray([proba]), winner_report.get("class_bias", [1.0, 1.0, 1.0]))[0]
     proba = _apply_temperature(np.asarray([proba]), float(winner_report.get("temperature", 1.0)))[0]
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
@@ -892,6 +930,9 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
                 "expected_features": fitted_features, "current_features": int(row.shape[1])}
     probabilities_array = model.predict_proba(row)[0]
     classes = model.named_steps["model"].classes_
+    probabilities_array = _apply_class_bias(
+        np.asarray([probabilities_array]), getattr(model, "arslan_class_bias_", [1.0, 1.0, 1.0])
+    )[0]
     probabilities_array = _apply_temperature(
         np.asarray([probabilities_array]), float(getattr(model, "arslan_temperature_", 1.0))
     )[0]
