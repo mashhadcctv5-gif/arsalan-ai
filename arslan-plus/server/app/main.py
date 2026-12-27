@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .ml_engine import train_walk_forward, predict_from_artifact
 from .indicator_engine import calculate_indicators
-from .learning_engine import record_training_run, learning_status
+from .learning_engine import record_training_run, learning_status, record_signal_prediction, settle_signal_predictions, signal_learning_summary
 from .backtest_engine import compare_strategies
 
 app = FastAPI(
@@ -408,12 +408,18 @@ async def historical_backtest(
     }
 
 
-LEARNING_INTERVAL_SECONDS = 6 * 60 * 60
+# Keep the research learner running continuously; refresh models every 15 minutes.
+LEARNING_INTERVAL_SECONDS = 15 * 60
 _learning_task: asyncio.Task | None = None
+_learning_runtime: dict[str, Any] = {
+    "enabled": True, "state": "starting", "last_cycle_started": None,
+    "last_cycle_completed": None, "last_error": None, "last_results": {},
+}
 
 
 async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500):
     symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+    outcomes = await asyncio.to_thread(settle_signal_predictions, symbol, timeframe, candles)
     artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=3, neutral_threshold=0.002,
@@ -421,23 +427,28 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
+    saved["signal_outcomes_settled_this_cycle"] = outcomes["settled"]
+    saved["signal_outcomes_pending"] = outcomes["pending"]
     return saved
 
 
 async def _learning_loop():
-    # A short delay lets the API finish startup before the first research cycle.
-    await asyncio.sleep(60)
     while True:
-        # Research all four active assets sequentially; one provider/model failure
-        # must not prevent the remaining assets from receiving their cycle.
+        _learning_runtime["state"] = "training"
+        _learning_runtime["last_cycle_started"] = datetime.now(timezone.utc).isoformat()
+        cycle_results = {}
+        cycle_errors = {}
         for symbol in ACTIVE_SYMBOLS:
             try:
-                await _run_learning_cycle(symbol, PRIMARY_TIMEFRAME)
+                cycle_results[symbol] = await _run_learning_cycle(symbol, PRIMARY_TIMEFRAME)
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                # Keep the API alive and continue with the next asset.
-                continue
+            except Exception as exc:
+                cycle_errors[symbol] = f"{type(exc).__name__}: {str(exc)[:240]}"
+        _learning_runtime["last_results"] = cycle_results
+        _learning_runtime["last_error"] = cycle_errors or None
+        _learning_runtime["last_cycle_completed"] = datetime.now(timezone.utc).isoformat()
+        _learning_runtime["state"] = "waiting_for_next_cycle" if not cycle_errors else "completed_with_errors"
         await asyncio.sleep(LEARNING_INTERVAL_SECONDS)
 
 
@@ -462,7 +473,14 @@ async def stop_learning_loop():
 
 @app.get("/v1/learning/status")
 def get_learning_status(limit: int = Query(20, ge=1, le=100)):
-    return learning_status(limit)
+    status = learning_status(limit)
+    status["continuous_learning"] = {
+        **_learning_runtime,
+        "interval_seconds": LEARNING_INTERVAL_SECONDS,
+        "active_symbols": list(ACTIVE_SYMBOLS),
+        "signal_outcomes": signal_learning_summary(),
+    }
+    return status
 
 
 @app.post("/v1/learning/train")
@@ -531,6 +549,12 @@ async def actionable_signal(
     ai_decision = ai_prediction.get("decision", "WAIT")
     rule_direction = "BUY" if score >= 3 else ("SELL" if score <= -3 else "WAIT")
     decision = ai_decision if ai_decision == rule_direction and ai_decision != "WAIT" else "WAIT"
+    if ai_prediction.get("status") == "loaded_validated_artifact":
+        await asyncio.to_thread(
+            record_signal_prediction, symbol, timeframe, int(candles[-1]["timestamp"]),
+            str(ai_prediction.get("predicted_class", "neutral")),
+            float(ai_prediction.get("confidence", 0.0)), price, 3,
+        )
     side = 1 if decision == "BUY" else (-1 if decision == "SELL" else 0)
     # Levels are ATR-based scenario levels, not guaranteed fills or predictions.
     entry = price
