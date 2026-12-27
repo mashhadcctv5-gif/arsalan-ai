@@ -74,12 +74,12 @@ async def _binance_history(symbol: str, timeframe: str, days: int) -> list[dict[
     end_ms = (now_ms // interval_ms) * interval_ms - 1
     start_ms = end_ms - days * 86_400_000
     expected = days * 86_400_000 // interval_ms
-    if expected > 20_000:
-        raise HTTPException(status_code=400, detail=f"Requested window is too large ({expected} candles); maximum is 20000.")
+    if expected > 50_000:
+        raise HTTPException(status_code=400, detail=f"Requested window is too large ({expected} candles); maximum is 50000.")
     rows: list[dict[str, Any]] = []
     cursor = start_ms
     async with httpx.AsyncClient(timeout=15.0) as client:
-        for _ in range(21):
+        for _ in range(51):
             response = await client.get(
                 BINANCE_URL,
                 params={"symbol": symbol, "interval": TIMEFRAMES[timeframe],
@@ -345,7 +345,7 @@ async def model_analysis(
         raise HTTPException(status_code=400, detail="Unsupported market or timeframe")
     # Respect Binance's 20,000-candle cap without silently falling back to a
     # tiny Nobitex sample for shorter timeframes such as 5m.
-    max_window_days = max(7, int(20_000 * INTERVAL_MS[timeframe] / 86_400_000))
+    max_window_days = max(7, int(50_000 * INTERVAL_MS[timeframe] / 86_400_000))
     effective_days = min(days, max_window_days)
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days)
     result = await asyncio.to_thread(
@@ -396,7 +396,7 @@ async def historical_backtest(
     except Exception as exc:
         primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
         try:
-            candles = await _nobitex(symbol, timeframe, min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000))
+            candles = await _nobitex(symbol, timeframe, min(days * 86_400_000 // INTERVAL_MS[timeframe], 50_000))
             provider = "nobitex"
         except Exception as fallback_exc:
             raise HTTPException(status_code=502, detail={
