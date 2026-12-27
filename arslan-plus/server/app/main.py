@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Query
 
 app = FastAPI(
     title="ARSLAN PLUS Intelligence API",
-    version="0.2.0",
+    version="0.3.0",
     description="Isolated market-data and research API. No live trading is enabled.",
 )
 
@@ -43,25 +43,16 @@ def _validate_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if low > min(o, c) or h < max(o, c) or low > h:
             raise ValueError("invalid OHLC relationship")
         previous = ts
-        clean.append({
-            "timestamp": ts, "open": o, "high": h, "low": low,
-            "close": c, "volume": v,
-        })
+        clean.append({"timestamp": ts, "open": o, "high": h, "low": low, "close": c, "volume": v})
     return clean
 
 
 async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any]]:
     async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.get(BINANCE_URL, params={
-            "symbol": symbol, "interval": interval, "limit": limit,
-        })
+        response = await client.get(BINANCE_URL, params={"symbol": symbol, "interval": interval, "limit": limit})
         response.raise_for_status()
         payload = response.json()
-    rows = [{
-        "timestamp": int(item[0]),
-        "open": item[1], "high": item[2], "low": item[3],
-        "close": item[4], "volume": item[5],
-    } for item in payload]
+    rows = [{"timestamp": int(x[0]), "open": x[1], "high": x[2], "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
     return _validate_candles(rows)
 
 
@@ -71,10 +62,7 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
         raise ValueError(f"Nobitex fallback does not support timeframe {timeframe}")
     now = int(datetime.now(timezone.utc).timestamp())
     async with httpx.AsyncClient(timeout=12.0) as client:
-        response = await client.get(NOBITEX_URL, params={
-            "symbol": symbol, "resolution": resolution,
-            "to": now, "countback": limit,
-        })
+        response = await client.get(NOBITEX_URL, params={"symbol": symbol, "resolution": resolution, "to": now, "countback": limit})
         response.raise_for_status()
         payload = response.json()
     if payload.get("s") != "ok":
@@ -82,27 +70,119 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
     keys = ("t", "o", "h", "l", "c", "v")
     if any(k not in payload for k in keys):
         raise ValueError("Nobitex response is missing OHLCV fields")
-    lengths = {len(payload[k]) for k in keys}
-    if len(lengths) != 1:
+    if len({len(payload[k]) for k in keys}) != 1:
         raise ValueError("Nobitex OHLCV arrays have different lengths")
-    rows = [{
-        "timestamp": int(payload["t"][i]) * 1000,
-        "open": payload["o"][i], "high": payload["h"][i],
-        "low": payload["l"][i], "close": payload["c"][i],
-        "volume": payload["v"][i],
-    } for i in range(len(payload["t"]))]
+    rows = [{"timestamp": int(payload["t"][i]) * 1000, "open": payload["o"][i], "high": payload["h"][i], "low": payload["l"][i], "close": payload["c"][i], "volume": payload["v"][i]} for i in range(len(payload["t"]))]
     return _validate_candles(rows)
+
+
+def _ema(values: list[float], period: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    if len(values) < period:
+        return out
+    seed = sum(values[:period]) / period
+    out[period - 1] = seed
+    alpha = 2.0 / (period + 1)
+    current = seed
+    for i in range(period, len(values)):
+        current = alpha * values[i] + (1 - alpha) * current
+        out[i] = current
+    return out
+
+
+def _rsi(closes: list[float], period: int = 14) -> float | None:
+    if len(closes) <= period:
+        return None
+    changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    gains = [max(x, 0.0) for x in changes]
+    losses = [max(-x, 0.0) for x in changes]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for i in range(period, len(changes)):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+    if avg_loss == 0:
+        return 100.0 if avg_gain > 0 else 50.0
+    return 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+
+
+def _features(candles: list[dict[str, Any]]) -> dict[str, Any]:
+    n = len(candles)
+    closes = [x["close"] for x in candles]
+    highs = [x["high"] for x in candles]
+    lows = [x["low"] for x in candles]
+    volumes = [x["volume"] for x in candles]
+    e12, e26, e20, e50 = (_ema(closes, p) for p in (12, 26, 20, 50))
+    macd_line = [None if a is None or b is None else a - b for a, b in zip(e12, e26)]
+    valid_macd = [x for x in macd_line if x is not None]
+    signal_values = _ema(valid_macd, 9)
+    macd_signal = signal_values[-1] if signal_values else None
+    tr = []
+    for i, c in enumerate(candles):
+        tr.append(max(c["high"] - c["low"], abs(c["high"] - closes[i - 1]) if i else 0.0, abs(c["low"] - closes[i - 1]) if i else 0.0))
+    atr = sum(tr[-14:]) / 14 if n >= 14 else None
+    window = closes[-20:]
+    bb_mid = sum(window) / 20 if n >= 20 else None
+    bb_std = math.sqrt(sum((x - bb_mid) ** 2 for x in window) / 20) if bb_mid is not None else None
+    bb_upper = bb_mid + 2 * bb_std if bb_mid is not None else None
+    bb_lower = bb_mid - 2 * bb_std if bb_mid is not None else None
+    vol_mean = sum(volumes[-20:]) / 20 if n >= 20 else None
+    vol_ratio = volumes[-1] / vol_mean if vol_mean and vol_mean > 0 else None
+    returns = (closes[-1] / closes[-2] - 1) if n >= 2 else None
+    log_return = math.log(closes[-1] / closes[-2]) if n >= 2 else None
+
+    # Confirmed pivots only: a pivot is emitted after two bars to its right have closed.
+    pivots = []
+    for i in range(2, n - 2):
+        if highs[i] > max(highs[i - 2:i]) and highs[i] >= max(highs[i + 1:i + 3]):
+            pivots.append({"type": "swing_high", "index": i, "price": highs[i], "confirmed_at": i + 2})
+        if lows[i] < min(lows[i - 2:i]) and lows[i] <= min(lows[i + 1:i + 3]):
+            pivots.append({"type": "swing_low", "index": i, "price": lows[i], "confirmed_at": i + 2})
+    pivots.sort(key=lambda x: x["confirmed_at"])
+    last_high = next((p for p in reversed(pivots) if p["type"] == "swing_high"), None)
+    last_low = next((p for p in reversed(pivots) if p["type"] == "swing_low"), None)
+
+    last = closes[-1]
+    ema20 = e20[-1]
+    ema50v = e50[-1]
+    if ema20 is not None and ema50v is not None:
+        if last > ema20 > ema50v:
+            regime = "bull_trend"
+        elif last < ema20 < ema50v:
+            regime = "bear_trend"
+        else:
+            regime = "range_or_transition"
+    else:
+        regime = "insufficient_history"
+
+    return {
+        "sample_count": n,
+        "returns": returns,
+        "log_returns": log_return,
+        "ema_12": e12[-1],
+        "ema_20": ema20,
+        "ema_26": e26[-1],
+        "ema_50": ema50v,
+        "rsi_14": _rsi(closes),
+        "macd": macd_line[-1] if macd_line else None,
+        "macd_signal": macd_signal,
+        "macd_histogram": (macd_line[-1] - macd_signal) if macd_line and macd_line[-1] is not None and macd_signal is not None else None,
+        "atr_14": atr,
+        "bollinger_20": {"middle": bb_mid, "upper": bb_upper, "lower": bb_lower, "bandwidth": ((bb_upper - bb_lower) / bb_mid) if bb_mid else None},
+        "volume_sma_20": vol_mean,
+        "volume_ratio_20": vol_ratio,
+        "market_regime": regime,
+        "market_structure": {"last_confirmed_swing_high": last_high, "last_confirmed_swing_low": last_low},
+        "feature_status": "ready" if n >= 50 else "partial_warmup",
+        "model_status": "untrained",
+        "decision": "WAIT",
+        "note": "Descriptive features only; no trained prediction model or trading signal is active.",
+    }
 
 
 @app.get("/")
 def root():
-    return {
-        "system": "ARSLAN PLUS",
-        "status": "research_scaffold",
-        "market_data": "binance_primary_nobitex_fallback",
-        "model_ready": False,
-        "trading_enabled": False,
-    }
+    return {"system": "ARSLAN PLUS", "status": "research_scaffold", "market_data": "binance_primary_nobitex_fallback", "model_ready": False, "trading_enabled": False}
 
 
 @app.get("/health")
@@ -112,27 +192,15 @@ def health():
 
 @app.get("/v1/intelligence/status")
 def intelligence_status():
-    return {
-        "feature_engine": "next",
-        "predictive_model": "untrained",
-        "decision": "WAIT",
-        "reason": "Market data integration is being validated; no trained model is loaded.",
-        "live_execution": False,
-    }
+    return {"feature_engine": "implemented", "predictive_model": "untrained", "decision": "WAIT", "reason": "Validated market features are available; no trained model is loaded.", "live_execution": False}
 
 
-@app.get("/v1/market/candles")
-async def market_candles(
-    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
-    timeframe: str = Query("1h"),
-    limit: int = Query(200, ge=20, le=500),
-):
+async def _get_market_data(symbol: str, timeframe: str, limit: int):
     symbol = symbol.upper()
     if not SYMBOL_RE.fullmatch(symbol):
         raise HTTPException(status_code=400, detail="Invalid symbol format")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
-
     primary_error = None
     try:
         candles = await _binance(symbol, TIMEFRAMES[timeframe], limit)
@@ -143,20 +211,26 @@ async def market_candles(
             candles = await _nobitex(symbol, timeframe, limit)
             provider = "nobitex"
         except Exception as fallback_exc:
-            raise HTTPException(status_code=502, detail={
-                "message": "Both market data providers failed validation or were unavailable.",
-                "binance_error": primary_error,
-                "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
-            }) from fallback_exc
+            raise HTTPException(status_code=502, detail={"message": "Both market data providers failed validation or were unavailable.", "binance_error": primary_error, "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}"}) from fallback_exc
+    return symbol, candles, provider, primary_error
 
+
+@app.get("/v1/market/candles")
+async def market_candles(symbol: str = Query("BTCUSDT", min_length=5, max_length=20), timeframe: str = Query("1h"), limit: int = Query(200, ge=20, le=500)):
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+    return {"symbol": symbol, "timeframe": timeframe, "provider": provider, "fallback_used": provider == "nobitex", "primary_error": primary_error, "count": len(candles), "quality": "validated_ohlcv", "candles": candles, "fetched_at": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/v1/analysis/features")
+async def market_features(symbol: str = Query("BTCUSDT", min_length=5, max_length=20), timeframe: str = Query("1h"), limit: int = Query(200, ge=50, le=500)):
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
     return {
         "symbol": symbol,
         "timeframe": timeframe,
         "provider": provider,
         "fallback_used": provider == "nobitex",
         "primary_error": primary_error,
-        "count": len(candles),
-        "quality": "validated_ohlcv",
-        "candles": candles,
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "as_of": candles[-1]["timestamp"],
+        "features": _features(candles),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
     }
