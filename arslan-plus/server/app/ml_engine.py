@@ -8,7 +8,7 @@ import re
 import joblib
 
 import numpy as np
-from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, RandomForestClassifier, VotingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
@@ -211,6 +211,27 @@ def _models():
             ("model", HistGradientBoostingClassifier(max_iter=150, learning_rate=0.06,
                                                       max_leaf_nodes=15, l2_regularization=1.0,
                                                       random_state=42)),
+        ]),
+        "soft_voting_ensemble": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", VotingClassifier(
+                estimators=[
+                    ("logistic", Pipeline([
+                        ("imputer", SimpleImputer(strategy="median")),
+                        ("scale", StandardScaler()),
+                        ("model", LogisticRegression(max_iter=1000, class_weight="balanced", C=0.5)),
+                    ])),
+                    ("forest", RandomForestClassifier(
+                        n_estimators=120, max_depth=7, min_samples_leaf=6,
+                        class_weight="balanced_subsample", random_state=43, n_jobs=1,
+                    )),
+                    ("extra", ExtraTreesClassifier(
+                        n_estimators=120, max_depth=8, min_samples_leaf=6,
+                        class_weight="balanced", random_state=43, n_jobs=1,
+                    )),
+                ],
+                voting="soft", weights=[1, 2, 1], n_jobs=1,
+            )),
         ]),
     }
 
