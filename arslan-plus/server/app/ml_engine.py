@@ -117,42 +117,87 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         return {"status": "insufficient_class_diversity", "samples": len(x),
                 "classes": sorted(int(v) for v in np.unique(y)), "decision": "WAIT"}
 
-    split = int(len(x) * 0.8)
-    # Purge the label horizon between train and test so training labels cannot
-    # consume price observations that belong to the validation feature window.
-    test_start = min(split + horizon, len(x))
-    x_train, x_test = x[:split], x[test_start:]
-    y_train, y_test = y[:split], y[test_start:]
-    present_train = np.unique(y_train)
-    if len(present_train) < 2 or len(np.unique(y_test)) < 2:
-        return {"status": "insufficient_temporal_class_diversity", "decision": "WAIT",
-                "train_classes": present_train.tolist(), "test_classes": np.unique(y_test).tolist()}
-
+    # Expanding-window walk-forward validation. Each validation window is
+    # strictly later than its training window, and training labels whose
+    # horizon reaches the validation period are purged.
+    n_samples = len(x)
+    first_validation = int(n_samples * 0.55)
+    remaining = n_samples - first_validation
+    fold_edges = np.linspace(first_validation, n_samples, 4, dtype=int)
+    class_order = np.asarray([-1, 0, 1], dtype=int)
     reports = {}
     fitted = {}
-    for name, model in _models().items():
+    fold_details = {}
+
+    for name in _models():
+        fold_y = []
+        fold_probabilities = []
+        details = []
         try:
-            model.fit(x_train, y_train)
-            probabilities = model.predict_proba(x_test)
-            classes = model.named_steps["model"].classes_ if isinstance(model, Pipeline) else model.classes_
-            # Log loss requires the same class order for all models; use the trained classes.
-            loss = log_loss(y_test, probabilities, labels=classes)
-            predictions = model.predict(x_test)
+            for fold_number in range(3):
+                validation_start = int(fold_edges[fold_number])
+                validation_end = int(fold_edges[fold_number + 1])
+                if validation_end - validation_start < 20:
+                    raise ValueError("walk-forward validation window has fewer than 20 samples")
+                # Purge rows whose future label would touch or cross validation.
+                eligible = np.flatnonzero(
+                    np.asarray(indices[:validation_start]) + horizon < indices[validation_start]
+                )
+                if len(eligible) < 120:
+                    raise ValueError("purged training window has fewer than 120 samples")
+                train_x, train_y = x[eligible], y[eligible]
+                valid_x = x[validation_start:validation_end]
+                valid_y = y[validation_start:validation_end]
+                if len(np.unique(train_y)) < 2:
+                    raise ValueError("training window has fewer than two classes")
+                model = _models()[name]
+                model.fit(train_x, train_y)
+                raw = model.predict_proba(valid_x)
+                trained_classes = model.named_steps["model"].classes_
+                # Align every fold to a fixed [-1, 0, +1] class order.
+                aligned = np.full((len(valid_x), len(class_order)), 1e-8, dtype=float)
+                for col, klass in enumerate(trained_classes):
+                    aligned[:, int(np.where(class_order == int(klass))[0][0])] = raw[:, col]
+                aligned /= aligned.sum(axis=1, keepdims=True)
+                fold_y.append(valid_y)
+                fold_probabilities.append(aligned)
+                details.append({
+                    "fold": fold_number + 1,
+                    "train_samples": int(len(train_y)),
+                    "validation_samples": int(len(valid_y)),
+                    "train_end_index": int(indices[eligible[-1]]),
+                    "validation_start_index": int(indices[validation_start]),
+                    "validation_end_index": int(indices[validation_end - 1]),
+                })
+
+            observed_y = np.concatenate(fold_y)
+            observed_probabilities = np.vstack(fold_probabilities)
+            predicted = class_order[np.argmax(observed_probabilities, axis=1)]
             reports[name] = {
-                "accuracy": float(accuracy_score(y_test, predictions)),
-                "balanced_accuracy": float(balanced_accuracy_score(y_test, predictions)),
-                "log_loss": float(loss),
-                "test_samples": int(len(y_test)),
-                "trained_classes": [CLASS_NAMES[int(c)] for c in classes],
+                "accuracy": float(accuracy_score(observed_y, predicted)),
+                "balanced_accuracy": float(balanced_accuracy_score(observed_y, predicted)),
+                "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
+                "test_samples": int(len(observed_y)),
+                "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
+                "validation_folds": 3,
             }
-            fitted[name] = (model, float(loss))
+            fold_details[name] = details
+            fitted[name] = float(reports[name]["log_loss"])
         except Exception as exc:
-            reports[name] = {"status": "training_failed", "reason": f"{type(exc).__name__}: {str(exc)[:180]}"}
+            reports[name] = {
+                "status": "validation_failed",
+                "reason": f"{type(exc).__name__}: {str(exc)[:180]}",
+            }
 
     if not fitted:
-        return {"status": "all_models_failed", "models": reports, "decision": "WAIT"}
+        return {
+            "status": "all_models_failed",
+            "models": reports,
+            "validation": {"method": "expanding_window_purged_walk_forward", "folds": 3},
+            "decision": "WAIT",
+        }
 
-    winner = min(fitted, key=lambda key: fitted[key][1])
+    winner = min(fitted, key=lambda key: fitted[key])
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
@@ -206,8 +251,14 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     return {
         "status": "evaluated",
         "target_definition": {"horizon_candles": horizon, "neutral_band_abs_return": neutral_threshold},
-        "validation": {"method": "chronological_holdout_80_20", "train_samples": int(len(y_train)),
-                       "test_samples": int(len(y_test)), "no_random_shuffle": True},
+        "validation": {
+            "method": "expanding_window_purged_walk_forward",
+            "folds": 3,
+            "fold_details": fold_details.get(winner, []),
+            "test_samples": int(winner_report["test_samples"]),
+            "no_random_shuffle": True,
+            "model_selection": "lowest_aggregated_out_of_fold_log_loss",
+        },
         "models": reports,
         "selected_model": winner,
         "model_artifact": artifact,
@@ -222,6 +273,6 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "bold_strictly_above": BOLD_CONFIDENCE_THRESHOLD,
         },
         "decision": decision,
-        "warning": "Research-only model. Holdout metrics are not a guarantee of future performance; fees, spread and slippage are not yet included. No orders are placed.",
+        "warning": "Research-only model. Metrics aggregate three purged chronological out-of-fold windows. They are not a guarantee of future performance; fees, spread and slippage are not yet included. No orders are placed.",
         "feature_names": list(FEATURE_NAMES),
     }
