@@ -37,6 +37,17 @@ def _connect() -> sqlite3.Connection:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_training_runs_created ON training_runs(created_at)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS signal_predictions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol TEXT NOT NULL, timeframe TEXT NOT NULL, candle_timestamp INTEGER NOT NULL,
+            predicted_class TEXT NOT NULL, confidence REAL, reference_price REAL NOT NULL,
+            horizon_candles INTEGER NOT NULL DEFAULT 3, settled INTEGER NOT NULL DEFAULT 0,
+            settled_at TEXT, realized_return REAL, actual_class TEXT, correct INTEGER,
+            UNIQUE(symbol, timeframe, candle_timestamp)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_signal_predictions_pending ON signal_predictions(settled, symbol, candle_timestamp)")
     conn.commit()
     return conn
 
@@ -104,6 +115,7 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
         "database": str(_db_path()),
         "total_training_runs": int(count),
         "recent_runs": [dict(zip(fields, row)) for row in rows],
+        "signal_outcomes": signal_learning_summary(),
         "training_policy": {
             "automatic_interval_hours": 6,
             "minimum_confidence_for_signal": 0.55,
@@ -112,4 +124,94 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
             "live_orders": False,
         },
         "note": "This registry stores training/evaluation history. A run is not promoted to live execution; each report remains research-only.",
+    }
+
+
+def record_signal_prediction(symbol: str, timeframe: str, candle_timestamp: int,
+                             predicted_class: str, confidence: float | None,
+                             reference_price: float, horizon_candles: int = 3) -> None:
+    if predicted_class not in ("up", "down", "neutral") or reference_price <= 0:
+        return
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                """INSERT OR IGNORE INTO signal_predictions
+                (symbol,timeframe,candle_timestamp,predicted_class,confidence,reference_price,horizon_candles)
+                VALUES (?,?,?,?,?,?,?)""",
+                (symbol, timeframe, int(candle_timestamp), predicted_class, confidence,
+                 float(reference_price), int(horizon_candles)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def settle_signal_predictions(symbol: str, timeframe: str,
+                              candles: list[dict[str, Any]],
+                              neutral_threshold: float = 0.002) -> dict[str, int]:
+    by_time = {int(c["timestamp"]): float(c["close"]) for c in candles}
+    if not by_time:
+        return {"settled": 0, "pending": 0}
+    interval = (int(candles[1]["timestamp"]) - int(candles[0]["timestamp"])) if len(candles) > 1 else 900_000
+    latest_ts = max(by_time)
+    settled = 0
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                """SELECT id,candle_timestamp,predicted_class,reference_price,horizon_candles
+                   FROM signal_predictions WHERE symbol=? AND timeframe=? AND settled=0""",
+                (symbol, timeframe),
+            ).fetchall()
+            for row_id, ts, predicted, reference, horizon in rows:
+                target_ts = int(ts) + int(horizon) * interval
+                if latest_ts < target_ts:
+                    continue
+                future_ts = min((t for t in by_time if t >= target_ts), default=None)
+                if future_ts is None:
+                    continue
+                realized = by_time[future_ts] / float(reference) - 1.0
+                actual = "up" if realized > neutral_threshold else ("down" if realized < -neutral_threshold else "neutral")
+                conn.execute(
+                    """UPDATE signal_predictions SET settled=1,settled_at=?,realized_return=?,
+                       actual_class=?,correct=? WHERE id=?""",
+                    (datetime.now(timezone.utc).isoformat(), realized, actual,
+                     int(actual == predicted), row_id),
+                )
+                settled += 1
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM signal_predictions WHERE symbol=? AND timeframe=? AND settled=0",
+                (symbol, timeframe),
+            ).fetchone()[0]
+            conn.commit()
+        finally:
+            conn.close()
+    return {"settled": settled, "pending": int(pending)}
+
+
+def signal_learning_summary() -> dict[str, Any]:
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            total, settled, correct = conn.execute(
+                "SELECT COUNT(*),COALESCE(SUM(settled),0),COALESCE(SUM(CASE WHEN correct=1 THEN 1 ELSE 0 END),0) FROM signal_predictions"
+            ).fetchone()
+            rows = conn.execute(
+                """SELECT symbol,COUNT(*),COALESCE(SUM(settled),0),
+                   COALESCE(SUM(CASE WHEN correct=1 THEN 1 ELSE 0 END),0)
+                   FROM signal_predictions GROUP BY symbol ORDER BY symbol"""
+            ).fetchall()
+        finally:
+            conn.close()
+    return {
+        "tracked_predictions": int(total), "settled_predictions": int(settled),
+        "pending_predictions": int(total-settled),
+        "observed_accuracy": (float(correct)/int(settled)) if settled else None,
+        "by_symbol": [
+            {"symbol": s, "tracked": int(n), "settled": int(done),
+             "correct": int(ok), "accuracy": (float(ok)/int(done)) if done else None}
+            for s,n,done,ok in rows
+        ],
+        "accuracy_note": "Measured only after the configured future-candle horizon closes; not a guarantee of future performance."
     }
