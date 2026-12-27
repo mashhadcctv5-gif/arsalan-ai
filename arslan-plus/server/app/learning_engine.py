@@ -109,7 +109,7 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
             count = conn.execute("SELECT COUNT(*) FROM training_runs").fetchone()[0]
             rows = conn.execute(
                 """SELECT id,created_at,symbol,timeframe,provider,candle_count,status,
-                   selected_model,decision,confidence,best_log_loss,best_balanced_accuracy
+                   selected_model,decision,confidence,best_log_loss,best_balanced_accuracy,report_json
                    FROM training_runs ORDER BY id DESC LIMIT ?""",
                 (max(1, min(int(limit), 100)),),
             ).fetchall()
@@ -117,11 +117,21 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
             conn.close()
     fields = ("id","created_at","symbol","timeframe","provider","candle_count","status",
               "selected_model","decision","confidence","best_log_loss","best_balanced_accuracy")
+    recent_runs = []
+    for row in rows:
+        item = dict(zip(fields, row[:-1]))
+        try:
+            report = json.loads(row[-1]) if row[-1] else {}
+        except (TypeError, ValueError):
+            report = {}
+        gate = report.get("model_gate") if isinstance(report, dict) else None
+        item["model_gate"] = gate
+        recent_runs.append(item)
     return {
         "storage": "persistent_sqlite",
         "database": str(_db_path()),
         "total_training_runs": int(count),
-        "recent_runs": [dict(zip(fields, row)) for row in rows],
+        "recent_runs": recent_runs,
         "signal_outcomes": signal_learning_summary(),
         "training_policy": {
             "automatic_interval_seconds": 900,
