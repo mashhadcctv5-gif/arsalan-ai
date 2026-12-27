@@ -325,14 +325,19 @@ async def historical_backtest(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
     days: int = Query(90, ge=7, le=180),
-    fee_bps: float = Query(10.0, ge=0.0, le=100.0),
-    slippage_bps: float = Query(5.0, ge=0.0, le=100.0),
+    fee_bps: float = Query(1.0, ge=0.0, le=100.0),
+    slippage_bps: float | None = Query(None, ge=0.0, le=100.0),
 ):
     symbol = symbol.upper()
     if not SYMBOL_RE.fullmatch(symbol):
         raise HTTPException(status_code=400, detail="Invalid symbol format")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
+    # Default execution-cost profile: 0.01% fee per side; estimated slippage
+    # is 0.03% per side for BTC/ETH and 0.05% for SOL/DOGE.
+    # An explicit slippage_bps query parameter overrides the asset profile.
+    if slippage_bps is None:
+        slippage_bps = 5.0 if symbol in {"SOLUSDT", "DOGEUSDT"} else 3.0
     primary_error = None
     try:
         candles = await _binance_history(symbol, timeframe, days)
