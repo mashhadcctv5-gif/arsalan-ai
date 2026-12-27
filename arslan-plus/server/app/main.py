@@ -8,6 +8,8 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from pathlib import Path
 
 from .ml_engine import train_walk_forward
 from .indicator_engine import calculate_indicators
@@ -223,6 +225,11 @@ def _features(candles: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+@app.get("/dashboard")
+def dashboard():
+    return FileResponse(Path(__file__).with_name("dashboard.html"), media_type="text/html")
+
+
 @app.get("/")
 def root():
     return {"system": "ARSLAN PLUS", "status": "research_scaffold", "market_data": "binance_primary_nobitex_fallback", "model_ready": False, "trading_enabled": False}
@@ -252,8 +259,8 @@ def intelligence_status():
 
 async def _get_market_data(symbol: str, timeframe: str, limit: int):
     symbol = symbol.upper()
-    if not SYMBOL_RE.fullmatch(symbol):
-        raise HTTPException(status_code=400, detail="Invalid symbol format")
+    if not SYMBOL_RE.fullmatch(symbol) or symbol not in ACTIVE_SYMBOLS:
+        raise HTTPException(status_code=400, detail="Unsupported asset. Active assets: BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
     primary_error = None
@@ -450,4 +457,9 @@ async def train_now(
     timeframe: str = Query("15m"),
     limit: int = Query(500, ge=220, le=500),
 ):
-    return await _run_learning_cycle(symbol.upper(), timeframe, limit)
+    normalized = symbol.upper()
+    if normalized not in ACTIVE_SYMBOLS:
+        raise HTTPException(status_code=400, detail="Unsupported asset. Active assets: BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT")
+    if timeframe not in TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="Unsupported timeframe")
+    return await _run_learning_cycle(normalized, timeframe, limit)
