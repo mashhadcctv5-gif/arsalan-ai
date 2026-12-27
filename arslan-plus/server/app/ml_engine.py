@@ -195,6 +195,11 @@ def _models():
             ("scale", StandardScaler()),
             ("model", LogisticRegression(max_iter=1000, class_weight="balanced")),
         ]),
+        "logistic_regression_unweighted": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scale", StandardScaler()),
+            ("model", LogisticRegression(max_iter=1200, class_weight=None, C=0.3)),
+        ]),
         "random_forest": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
             ("model", RandomForestClassifier(n_estimators=30, max_depth=7, min_samples_leaf=5,
