@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from pathlib import Path
 
-from .ml_engine import train_walk_forward
+from .ml_engine import train_walk_forward, predict_from_artifact
 from .indicator_engine import calculate_indicators
 from .learning_engine import record_training_run, learning_status
 from .backtest_engine import compare_strategies
@@ -252,9 +252,23 @@ def active_assets():
     }
 
 
+def _latest_model_artifact(symbol: str, timeframe: str = PRIMARY_TIMEFRAME) -> Path | None:
+    folder = Path("/data/models/candidates")
+    candidates = sorted(folder.glob(f"{symbol}_{timeframe}_*.joblib"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
+    return candidates[0] if candidates else None
+
+
 @app.get("/v1/intelligence/status")
 def intelligence_status():
-    return {"feature_engine": "implemented", "predictive_model": "untrained", "decision": "WAIT", "reason": "Validated market features are available; no trained model is loaded.", "live_execution": False}
+    active = {}
+    for symbol in ACTIVE_SYMBOLS:
+        artifact = _latest_model_artifact(symbol, PRIMARY_TIMEFRAME)
+        active[symbol] = {"status": "loaded_candidate_available" if artifact else "waiting_for_validated_candidate",
+                          "artifact": artifact.name if artifact else None}
+    ready = any(item["status"] == "loaded_candidate_available" for item in active.values())
+    return {"feature_engine": "implemented", "predictive_model": "research_model_available" if ready else "training_or_validation_pending",
+            "active_models": active, "decision": "AI_MODEL_REQUIRED", "live_execution": False,
+            "note": "Only artifacts that passed the walk-forward quality gate are eligible for signal decisions."}
 
 
 async def _get_market_data(symbol: str, timeframe: str, limit: int):
@@ -506,7 +520,17 @@ async def actionable_signal(
         score += 1; reasons.append("شکست سقف ۲۰ کندلی")
     elif ind["donchian_20"]["breakout_down"]:
         score -= 1; reasons.append("شکست کف ۲۰ کندلی")
-    decision = "BUY" if score >= 3 else ("SELL" if score <= -3 else "WAIT")
+    artifact = _latest_model_artifact(symbol, timeframe)
+    ai_prediction = predict_from_artifact(candles, str(artifact)) if artifact else {
+        "status": "no_validated_model_artifact", "decision": "WAIT",
+        "confidence": None, "confidence_percent": None, "confidence_tier": "NO_MODEL",
+        "probabilities": None,
+    }
+    # The trained model is the decision-maker. Rule-based score remains an
+    # independent context signal and is never misrepresented as probability.
+    ai_decision = ai_prediction.get("decision", "WAIT")
+    rule_direction = "BUY" if score >= 3 else ("SELL" if score <= -3 else "WAIT")
+    decision = ai_decision if ai_decision == rule_direction and ai_decision != "WAIT" else "WAIT"
     side = 1 if decision == "BUY" else (-1 if decision == "SELL" else 0)
     # Levels are ATR-based scenario levels, not guaranteed fills or predictions.
     entry = price
@@ -516,7 +540,10 @@ async def actionable_signal(
     return {
         "symbol": symbol, "timeframe": timeframe, "provider": provider,
         "fallback_used": provider == "nobitex", "as_of": candles[-1]["timestamp"],
-        "price": price, "decision": decision, "directional_score": score,
+        "price": price, "decision": decision,
+        "decision_engine": "validated_ml_model_with_rule_confirmation",
+        "ai_model": ai_prediction,
+        "rule_confirmation": {"decision": rule_direction, "directional_score": score, "score_is_probability": False},
         "score_scale": "-5 تا +5؛ امتیاز هم‌جهتی قواعد، نه احتمال موفقیت",
         "reasons": reasons, "indicators": {
             "rsi_14": rsi, "adx_14": adx, "ema20": ema["20"], "ema50": ema["50"],
@@ -530,5 +557,5 @@ async def actionable_signal(
                    "status": "scenario_only_not_guaranteed"},
         "execution_cost_estimate": {"fee_percent_per_side": 0.01,
             "slippage_percent_per_side_estimate": 0.03 if symbol == "BTCUSDT" else 0.05},
-        "warning": "تحلیل تکنیکال قاعده‌محور است، درصد احتمال موفقیت نیست؛ سفارش واقعی غیرفعال است."
+        "warning": "تصمیم فقط با مدل آموزش‌دیده و عبورکرده از اعتبارسنجی walk-forward و تأیید هم‌جهت قواعد صادر می‌شود؛ در نبود مدل معتبر یا اختلاف جهت، WAIT. احتمال مدل تضمین موفقیت نیست و سفارش واقعی غیرفعال است."
     }
