@@ -55,6 +55,7 @@ jobs:
               "selected_model": model.get("selected_model"),
               "target_definition": model.get("target_definition"),
               "selected_threshold": gate.get("selected_entry_confidence_threshold"),
+              "selected_stop_loss_atr": gate.get("selected_stop_loss_atr"),
               "threshold_selection": gate.get("confidence_threshold_selection"),
               "selected_regimes": gate.get("selected_regimes"),
               "trades": trading.get("trades"),
