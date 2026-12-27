@@ -56,7 +56,16 @@ jobs:
               "target_definition": model.get("target_definition"),
               "selected_threshold": gate.get("selected_entry_confidence_threshold"),
               "selected_stop_loss_atr": gate.get("selected_stop_loss_atr"),
-              "threshold_selection": gate.get("confidence_threshold_selection"),
+              "threshold_selection": {
+                  name: {
+                      "selected_threshold": selection.get("selected_threshold"),
+                      "selected_stop_loss_atr": selection.get("selected_stop_loss_atr"),
+                      "selected_metrics": selection.get("candidates", {}).get(
+                          f"{selection.get('selected_threshold')}|{selection.get('selected_stop_loss_atr')}", {}
+                      ),
+                  }
+                  for name, selection in gate.get("confidence_threshold_selection", {}).get("selected_by_model", {}).items()
+              },
               "selected_regimes": gate.get("selected_regimes"),
               "trades": trading.get("trades"),
               "wins": trading.get("wins"),
@@ -70,7 +79,10 @@ jobs:
                   name: {
                       "balanced_accuracy": report.get("fold_metrics", [{} , {}, {}])[2].get("balanced_accuracy"),
                       "log_loss": report.get("fold_metrics", [{} , {}, {}])[2].get("log_loss"),
-                      "trading": report.get("fold_metrics", [{} , {}, {}])[2].get("oof_trading"),
+                      "trading": {
+                          key: report.get("fold_metrics", [{} , {}, {}])[2].get("oof_trading", {}).get(key)
+                          for key in ("trades", "wins", "win_rate", "net_total_return", "profit_factor", "max_drawdown")
+                      },
                   }
                   for name, report in model.get("models", {}).items()
                   if report.get("fold_metrics")
