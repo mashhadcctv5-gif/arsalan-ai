@@ -185,14 +185,14 @@ def _models():
         ]),
         "random_forest": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("model", RandomForestClassifier(n_estimators=300, max_depth=7, min_samples_leaf=5,
+            ("model", RandomForestClassifier(n_estimators=100, max_depth=7, min_samples_leaf=5,
                                              class_weight="balanced_subsample", random_state=42,
-                                             n_jobs=-1)),
+                                             n_jobs=1)),
         ]),
         "extra_trees": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("model", ExtraTreesClassifier(n_estimators=300, max_depth=8, min_samples_leaf=5,
-                                           class_weight="balanced", random_state=42, n_jobs=-1)),
+            ("model", ExtraTreesClassifier(n_estimators=100, max_depth=8, min_samples_leaf=5,
+                                           class_weight="balanced", random_state=42, n_jobs=1)),
         ]),
         "hist_gradient_boosting": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
