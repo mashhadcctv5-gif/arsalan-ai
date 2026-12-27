@@ -306,7 +306,7 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         entry = float(opn[entry_i])
         if atr <= 0 or entry <= 0:
             continue
-        target_dist = max(1.5 * atr, entry * float(barrier_threshold))
+        target_dist = max(float(target_atr) * atr, entry * float(barrier_threshold))
         stop_dist = max(float(stop_loss_atr) * atr, entry * float(barrier_threshold))
         tp = entry + side * target_dist
         sl = entry - side * stop_dist
