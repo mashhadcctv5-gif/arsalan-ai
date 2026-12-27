@@ -1,0 +1,32 @@
+name: ARSLAN PLUS backend checks
+
+on:
+  push:
+    branches:
+      - arslan-plus-zec-confidence-lab
+  pull_request:
+    branches:
+      - arslan-plus
+    paths:
+      - 'arslan-plus/server/**'
+      - '.github/workflows/arslan-plus-python-checks.yml'
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: arslan-plus/server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: arslan-plus/server/requirements.txt
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile backend modules
+        run: python -m compileall -q app main.py
+      - name: Verify both FastAPI entrypoints
+        run: python -c "from app.main import app; from main import app as compatibility_app; assert app is compatibility_app; print('FastAPI entrypoints OK')"
