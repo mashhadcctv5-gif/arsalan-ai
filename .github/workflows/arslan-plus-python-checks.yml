@@ -53,6 +53,10 @@ jobs:
               "provider": payload.get("provider"),
               "candles": payload.get("actual_candle_count"),
               "selected_model": model.get("selected_model"),
+              "target_definition": model.get("target_definition"),
+              "selected_threshold": gate.get("selected_entry_confidence_threshold"),
+              "threshold_selection": gate.get("confidence_threshold_selection"),
+              "selected_regimes": gate.get("selected_regimes"),
               "trades": trading.get("trades"),
               "wins": trading.get("wins"),
               "win_rate": trading.get("win_rate"),
@@ -61,6 +65,15 @@ jobs:
               "max_drawdown": trading.get("max_drawdown"),
               "balanced_accuracy": diagnostics.get("balanced_accuracy"),
               "log_loss": diagnostics.get("log_loss"),
+              "all_model_outer_folds": {
+                  name: {
+                      "balanced_accuracy": report.get("fold_metrics", [{} , {}, {}])[2].get("balanced_accuracy"),
+                      "log_loss": report.get("fold_metrics", [{} , {}, {}])[2].get("log_loss"),
+                      "trading": report.get("fold_metrics", [{} , {}, {}])[2].get("oof_trading"),
+                  }
+                  for name, report in model.get("models", {}).items()
+                  if report.get("fold_metrics")
+              },
               "gate_passed": gate.get("passed"),
           }, ensure_ascii=False, indent=2))
           assert model.get("status") == "evaluated", model.get("status")
