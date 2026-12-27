@@ -393,24 +393,52 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "decision": "WAIT",
         }
 
-    winner = min(fitted, key=lambda key: fitted[key])
+    # Select on realized, cost-adjusted OOF trading outcomes, not classification loss alone.
+    # Require >=30 trades, >=51% net wins, positive return, PF >=1.20 and drawdown <=20%.
+    trading_candidates = {}
+    for model_name in fitted:
+        trade = reports[model_name].get("oof_trading", {})
+        pf = trade.get("profit_factor")
+        if (
+            int(trade.get("trades", 0)) >= 30
+            and float(trade.get("win_rate") or 0.0) >= 0.51
+            and float(trade.get("net_total_return", 0.0)) > 0.0
+            and isinstance(pf, (int, float)) and float(pf) >= 1.20
+            and float(trade.get("max_drawdown", -1.0)) >= -0.20
+        ):
+            trading_candidates[model_name] = float(trade["net_total_return"])
+    winner = max(trading_candidates, key=trading_candidates.get) if trading_candidates else min(fitted, key=lambda key: fitted[key])
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
     candidate_balanced_accuracy = float(winner_report["balanced_accuracy"])
     candidate_log_loss = float(winner_report["log_loss"])
     trading_report = winner_report.get("oof_trading", {})
-    gate_passed = (candidate_balanced_accuracy >= 0.40 and candidate_log_loss <= 1.05 and int(trading_report.get("trades", 0)) >= 30 and float(trading_report.get("win_rate") or 0.0) >= 0.51 and float(trading_report.get("net_total_return", 0.0)) > 0.0)
+    pf = trading_report.get("profit_factor")
+    gate_passed = (
+        int(trading_report.get("trades", 0)) >= 30
+        and float(trading_report.get("win_rate") or 0.0) >= 0.51
+        and float(trading_report.get("net_total_return", 0.0)) > 0.0
+        and isinstance(pf, (int, float)) and float(pf) >= 1.20
+        and float(trading_report.get("max_drawdown", -1.0)) >= -0.20
+    )
     model_gate = {
+        "passed": gate_passed,
         "minimum_oof_trades": 30,
         "minimum_oof_net_win_rate": 0.51,
+        "minimum_oof_net_total_return": 0.0,
+        "minimum_profit_factor": 1.20,
+        "maximum_drawdown_abs": 0.20,
         "observed_oof_trading": trading_report,
+        "classification_diagnostics": {"balanced_accuracy": candidate_balanced_accuracy, "log_loss": candidate_log_loss},
+        "eligible_models_by_oof_trading": sorted(trading_candidates),
+        "selection_method": "highest_positive_net_return_among_candidates_meeting_trading_gate",
         "passed": gate_passed,
         "minimum_balanced_accuracy": 0.40,
         "maximum_log_loss": 1.05,
         "observed_balanced_accuracy": candidate_balanced_accuracy,
         "observed_log_loss": candidate_log_loss,
-        "reason": "passed_research_quality_gate" if gate_passed else "rejected_below_research_quality_gate",
+        "reason": "passed_oof_net_trading_gate" if gate_passed else "rejected_below_oof_net_trading_gate",
         "live_approval": False,
     }
     artifact = None
