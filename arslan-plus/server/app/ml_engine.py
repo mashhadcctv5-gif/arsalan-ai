@@ -231,7 +231,7 @@ def _models():
 
 
 
-def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr):
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
     low = np.asarray([float(v["low"]) for v in candles])
@@ -240,13 +240,17 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
     results = []
     next_free = -1
     bold = 0
-    for idx, p in zip(indices, probs):
+    regime_values = list(regimes) if regimes is not None else ["all"] * len(indices)
+    allowed = set(allowed_regimes) if allowed_regimes else None
+    for idx, p, regime in zip(indices, probs, regime_values):
         k = int(np.argmax(p))
         conf = float(p[k])
         side = -1 if k == 0 else (0 if k == 1 else 1)
         if side and conf > BOLD_CONFIDENCE_THRESHOLD:
             bold += 1
         if not side or conf < ENTRY_CONFIDENCE_THRESHOLD or idx <= next_free:
+            continue
+        if allowed is not None and regime not in allowed:
             continue
         entry_i = idx + 1
         # Never score a trade whose full evaluation horizon is unavailable.
@@ -278,7 +282,7 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
                 exit_i, exit_price, reason = j, float(tp), "target"
                 break
         net = side * (exit_price / entry - 1.0) - cost
-        results.append((net, conf, reason))
+        results.append((net, conf, reason, regime))
         next_free = exit_i
     rr = np.asarray([v[0] for v in results], dtype=float)
     wins = int(np.sum(rr > 0))
@@ -296,7 +300,22 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         "trade_coverage": float(len(rr)/len(indices)) if indices else 0.0,
         "bold_over_80pct_candidates": int(bold),
         "bold_over_80pct_trades": int(sum(v[1] > BOLD_CONFIDENCE_THRESHOLD for v in results)),
-        "minimum_win_rate_met": bool(len(rr) >= 30 and wins/len(rr) >= 0.51) if len(rr) else False
+        "minimum_win_rate_met": bool(len(rr) >= 30 and wins/len(rr) >= 0.51) if len(rr) else False,
+        "by_regime": {
+            name: {
+                "trades": int(len(group)),
+                "wins": int(np.sum(np.asarray([v[0] for v in group]) > 0)),
+                "win_rate": float(np.sum(np.asarray([v[0] for v in group]) > 0) / len(group)),
+                "net_total_return": float(np.prod(1.0 + np.asarray([v[0] for v in group])) - 1.0),
+                "profit_factor": (
+                    float(np.asarray([v[0] for v in group if v[0] > 0]).sum() /
+                          abs(np.asarray([v[0] for v in group if v[0] < 0]).sum()))
+                    if any(v[0] < 0 for v in group) and any(v[0] > 0 for v in group) else None
+                ),
+            }
+            for name in sorted(set(v[3] for v in results))
+            for group in [[v for v in results if v[3] == name]]
+        },
     }
 
 
@@ -385,6 +404,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                         candles, indices[validation_start:validation_end], aligned,
                         horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
                         cost_aware_threshold, stop_loss_atr,
+                        regimes[validation_start:validation_end],
                     ),
                 })
                 details.append({
@@ -399,7 +419,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
-            trading = _oof_trade_metrics(candles, fold_indices, observed_probabilities, horizon, float(fee_bps_per_side), float(slippage_bps_per_side), cost_aware_threshold, stop_loss_atr)
+            trading = _oof_trade_metrics(
+                candles, fold_indices, observed_probabilities, horizon,
+                float(fee_bps_per_side), float(slippage_bps_per_side),
+                cost_aware_threshold, stop_loss_atr, fold_regimes,
+            )
             reports[name] = {
                 "oof_trading": trading,
                 "accuracy": float(accuracy_score(observed_y, predicted)),
@@ -453,6 +477,28 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
+    inner_trade = winner_report["fold_metrics"][0]["oof_trading"]
+    inner_regime_stats = inner_trade.get("by_regime", {})
+    selected_regimes = [
+        name for name, stats in inner_regime_stats.items()
+        if int(stats.get("trades", 0)) >= 3
+        and float(stats.get("win_rate") or 0.0) >= 0.55
+        and float(stats.get("net_total_return", 0.0)) > 0.0
+        and isinstance(stats.get("profit_factor"), (int, float))
+        and float(stats["profit_factor"]) >= 1.20
+    ]
+    if selected_regimes:
+        holdout_start, holdout_end = int(fold_edges[1]), int(fold_edges[2])
+        calibrated_holdout = winner_report["fold_metrics"][1]["oof_trading"]
+        # Recompute the approval fold using only regimes that passed the earlier selection fold.
+        winner_report["fold_metrics"][1]["oof_trading"] = _oof_trade_metrics(
+            candles, indices[holdout_start:holdout_end],
+            # Rebuild the selected model's untouched holdout probabilities from its stored fold prediction.
+            np.vstack([np.asarray(winner_report["_outer_holdout_probabilities"])]),
+            horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
+            cost_aware_threshold, stop_loss_atr,
+            regimes[holdout_start:holdout_end], selected_regimes,
+        )
     outer_holdout = winner_report["fold_metrics"][1]
     candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
     candidate_log_loss = float(outer_holdout["log_loss"])
