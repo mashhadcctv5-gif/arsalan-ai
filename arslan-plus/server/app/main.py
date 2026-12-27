@@ -336,14 +336,24 @@ async def indicator_analysis(
 async def model_analysis(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
-    limit: int = Query(500, ge=220, le=500),
+    days: int = Query(30, ge=7, le=90),
     horizon: int = Query(3, ge=1, le=12),
     neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
 ):
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
-    result = train_walk_forward(
-        candles, horizon=horizon, neutral_threshold=neutral_threshold, symbol=symbol,
-        fee_bps_per_side=1.0,
+    symbol = symbol.upper()
+    if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="Unsupported market or timeframe")
+    # Keep manual model evaluation on the same closed historical window as the learner.
+    global LEARNING_TRAINING_DAYS
+    previous_days = LEARNING_TRAINING_DAYS
+    try:
+        LEARNING_TRAINING_DAYS = days
+        symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
+    finally:
+        LEARNING_TRAINING_DAYS = previous_days
+    result = await asyncio.to_thread(
+        train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
+        symbol=symbol, fee_bps_per_side=1.0,
     )
     return {
         "symbol": symbol,
@@ -351,6 +361,8 @@ async def model_analysis(
         "provider": provider,
         "fallback_used": provider == "nobitex",
         "primary_error": primary_error,
+        "requested_days": days,
+        "actual_candle_count": len(candles),
         "as_of": candles[-1]["timestamp"],
         "model": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
