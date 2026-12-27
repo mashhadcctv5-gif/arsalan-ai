@@ -344,13 +344,7 @@ async def model_analysis(
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported market or timeframe")
     # Keep manual model evaluation on the same closed historical window as the learner.
-    global LEARNING_TRAINING_DAYS
-    previous_days = LEARNING_TRAINING_DAYS
-    try:
-        LEARNING_TRAINING_DAYS = days
-        symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
-    finally:
-        LEARNING_TRAINING_DAYS = previous_days
+    symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, days)
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
         symbol=symbol, fee_bps_per_side=1.0,
@@ -433,9 +427,9 @@ _learning_runtime: dict[str, Any] = {
 LEARNING_TRAINING_DAYS = 30
 
 
-async def _get_learning_data(symbol: str, timeframe: str):
+async def _get_learning_data(symbol: str, timeframe: str, days: int | None = None):
     """Fetch a meaningful historical window for model training, not only the latest 500 bars."""
-    days = LEARNING_TRAINING_DAYS
+    days = LEARNING_TRAINING_DAYS if days is None else max(7, min(int(days), 90))
     primary_error = None
     try:
         candles = await _binance_history(symbol, timeframe, days)
