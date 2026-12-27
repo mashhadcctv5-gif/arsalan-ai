@@ -445,7 +445,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 candles, fold_indices, observed_probabilities, horizon,
                 float(fee_bps_per_side), float(slippage_bps_per_side),
                 cost_aware_threshold, stop_loss_atr, fold_regimes,
-                entry_confidence_threshold=entry_confidence_threshold,
+                entry_confidence_threshold=confidence_candidates[0],
             )
             reports[name] = {
                 "oof_trading": trading,
