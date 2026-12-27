@@ -425,6 +425,13 @@ _learning_runtime: dict[str, Any] = {
 
 
 LEARNING_TRAINING_DAYS = 180
+# Best-performing horizons found in 180-day OOF tests; every cycle revalidates.
+LEARNING_HORIZON_BY_SYMBOL = {
+    "BTCUSDT": 6,
+    "DOGEUSDT": 6,
+    "ZECUSDT": 3,
+    "PEPEUSDT": 3,
+}
 
 
 async def _get_learning_data(symbol: str, timeframe: str, days: int | None = None):
@@ -460,14 +467,16 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
         raise HTTPException(status_code=400, detail="Unsupported learning market or timeframe")
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
     outcomes = await asyncio.to_thread(settle_signal_predictions, symbol, timeframe, candles)
-    artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
+    horizon = LEARNING_HORIZON_BY_SYMBOL.get(symbol, 3)
+    artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
-        train_walk_forward, candles, horizon=3, neutral_threshold=0.002,
+        train_walk_forward, candles, horizon=horizon, neutral_threshold=0.002,
         artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=1.0,
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
     saved["training_window_days"] = LEARNING_TRAINING_DAYS
+    saved["training_horizon_candles"] = horizon
     saved["signal_outcomes_settled_this_cycle"] = outcomes["settled"]
     saved["signal_outcomes_pending"] = outcomes["pending"]
 
@@ -480,7 +489,7 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
                 record_signal_prediction, symbol, timeframe, int(candles[-1]["timestamp"]),
                 str(prediction.get("predicted_class", "neutral")),
                 float(prediction.get("confidence", 0.0)),
-                float(candles[-1]["close"]), 3,
+                float(candles[-1]["close"]), int(prediction.get("horizon_candles", horizon)),
             )
             saved["automatic_signal_scan"] = {
                 "status": "prediction_recorded",
@@ -616,7 +625,8 @@ async def actionable_signal(
         await asyncio.to_thread(
             record_signal_prediction, symbol, timeframe, int(candles[-1]["timestamp"]),
             str(ai_prediction.get("predicted_class", "neutral")),
-            float(ai_prediction.get("confidence", 0.0)), price, 3,
+            float(ai_prediction.get("confidence", 0.0)), price,
+            int(ai_prediction.get("horizon_candles", 3)),
         )
     side = 1 if decision == "BUY" else (-1 if decision == "SELL" else 0)
     # Levels are ATR-based scenario levels, not guaranteed fills or predictions.
