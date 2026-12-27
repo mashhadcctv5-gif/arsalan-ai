@@ -288,7 +288,11 @@ _learning_task: asyncio.Task | None = None
 
 async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500):
     symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
-    result = await asyncio.to_thread(train_walk_forward, candles, horizon=3, neutral_threshold=0.002)
+    artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
+    result = await asyncio.to_thread(
+        train_walk_forward, candles, horizon=3, neutral_threshold=0.002,
+        artifact_path=artifact_path,
+    )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
     return saved
