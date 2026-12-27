@@ -123,7 +123,8 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
         "recent_runs": [dict(zip(fields, row)) for row in rows],
         "signal_outcomes": signal_learning_summary(),
         "training_policy": {
-            "automatic_interval_hours": 6,
+            "automatic_interval_seconds": 900,
+            "training_window_days": 30,
             "minimum_confidence_for_signal": 0.55,
             "bold_confidence_strictly_above": 0.80,
             "validation": "expanding_window_purged_walk_forward",
