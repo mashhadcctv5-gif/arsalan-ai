@@ -60,6 +60,7 @@ def record_training_run(
         "confidence": report.get("confidence"),
         "best_log_loss": best.get("log_loss"),
         "best_balanced_accuracy": best.get("balanced_accuracy"),
+        "model_artifact": report.get("model_artifact"),
         "report": report,
     }
     with _DB_LOCK:
