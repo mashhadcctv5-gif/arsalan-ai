@@ -444,7 +444,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
                 "test_samples": int(len(observed_y)),
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
-                "validation_folds": 2,
+                "validation_folds": 3,
                 "fold_metrics": fold_metrics,
             }
             per_regime = {}
@@ -671,7 +671,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "expiry_fallback": "cost_adjusted_close_return",
         },
         "validation": {
-            "method": "two_stage_expanding_walk_forward_with_untouched_final_holdout",
+            "method": "three_stage_expanding_walk_forward_with_two_inner_folds_and_untouched_final_holdout",
             "folds": 3,
             "selection_folds": [1, 2],
             "approval_fold": 3,
