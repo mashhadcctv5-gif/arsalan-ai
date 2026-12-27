@@ -88,7 +88,9 @@ def calculate_indicators(candles: list[dict[str, Any]]) -> dict[str, Any]:
     donchian_high = float(np.max(h[-donchian_period-1:-1]))
     donchian_low = float(np.min(l[-donchian_period-1:-1]))
     keltner_mid = float(ema[20][-1]) if np.isfinite(ema[20][-1]) else None
-    macd_valid = ema[12][25:] - ema[26][25:]
+    ema12 = _ema(c, 12)
+    ema26 = _ema(c, 26)
+    macd_valid = ema12[25:] - ema26[25:]
     macd_signal_series = _ema(macd_valid, 9)
     macd_line_value = float(macd_valid[-1]) if len(macd_valid) else None
     macd_signal_value = float(macd_signal_series[-1]) if len(macd_signal_series) and np.isfinite(macd_signal_series[-1]) else None
