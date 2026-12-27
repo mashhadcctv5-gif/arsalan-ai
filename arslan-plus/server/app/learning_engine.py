@@ -125,7 +125,7 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
         "signal_outcomes": signal_learning_summary(),
         "training_policy": {
             "automatic_interval_seconds": 900,
-            "training_window_days": 365,
+            "training_window_days": 520,
             "minimum_confidence_for_signal": 0.55,
             "bold_confidence_strictly_above": 0.80,
             "validation": "two_stage_expanding_walk_forward_with_untouched_final_holdout",
