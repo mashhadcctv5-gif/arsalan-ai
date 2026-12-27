@@ -339,7 +339,7 @@ async def model_analysis(
     days: int = Query(208, ge=7, le=208),
     horizon: int = Query(3, ge=1, le=12),
     neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
-    stop_loss_atr: float = Query(1.0, ge=0.5, le=3.0),
+    stop_loss_atr: float = Query(1.5, ge=0.5, le=3.0),
 ):
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
