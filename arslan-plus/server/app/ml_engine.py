@@ -483,7 +483,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     inner_regime_stats = inner_trade.get("by_regime", {})
     selected_regimes = [
         name for name, stats in inner_regime_stats.items()
-        if int(stats.get("trades", 0)) >= 3
+        if int(stats.get("trades", 0)) >= 10
         and float(stats.get("win_rate") or 0.0) >= 0.55
         and float(stats.get("net_total_return", 0.0)) > 0.0
         and isinstance(stats.get("profit_factor"), (int, float))
