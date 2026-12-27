@@ -432,10 +432,14 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
+            # Inner-fold model selection must never score trades that resolve
+            # in the untouched outer approval fold.
+            inner_max_index = int(indices[fold_edges[2] - 1])
             trading = _oof_trade_metrics(
                 candles, fold_indices, observed_probabilities, horizon,
                 float(fee_bps_per_side), float(slippage_bps_per_side),
                 cost_aware_threshold, stop_loss_atr, fold_regimes,
+                max_index=inner_max_index,
             )
             reports[name] = {
                 "oof_trading": trading,
