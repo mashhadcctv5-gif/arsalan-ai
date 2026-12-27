@@ -407,6 +407,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             and float(trade.get("net_total_return", 0.0)) > 0.0
             and isinstance(pf, (int, float)) and float(pf) >= 1.20
             and float(trade.get("max_drawdown", -1.0)) >= -0.20
+            and float(reports[model_name].get("balanced_accuracy", 0.0)) >= 0.40
+            and float(reports[model_name].get("log_loss", 99.0)) <= 1.05
         ):
             trading_candidates[model_name] = float(trade["net_total_return"])
     winner = max(trading_candidates, key=trading_candidates.get) if trading_candidates else min(fitted, key=lambda key: fitted[key])
@@ -423,6 +425,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         and float(trading_report.get("net_total_return", 0.0)) > 0.0
         and isinstance(pf, (int, float)) and float(pf) >= 1.20
         and float(trading_report.get("max_drawdown", -1.0)) >= -0.20
+        and candidate_balanced_accuracy >= 0.40
+        and candidate_log_loss <= 1.05
     )
     model_gate = {
         "passed": gate_passed,
@@ -431,12 +435,14 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "minimum_oof_net_total_return": 0.0,
         "minimum_profit_factor": 1.20,
         "maximum_drawdown_abs": 0.20,
+        "minimum_balanced_accuracy": 0.40,
+        "maximum_log_loss": 1.05,
         "observed_oof_trading": trading_report,
         "classification_diagnostics": {"balanced_accuracy": candidate_balanced_accuracy, "log_loss": candidate_log_loss},
         "eligible_models_by_oof_trading": sorted(trading_candidates),
-        "selection_method": "highest_positive_net_return_among_candidates_meeting_trading_gate",
+        "selection_method": "highest_positive_net_return_among_candidates_meeting_trading_and_classification_gates",
         "passed": gate_passed,
-        "reason": "passed_oof_net_trading_gate" if gate_passed else "rejected_below_oof_net_trading_gate",
+        "reason": "passed_oof_trading_and_classification_gates" if gate_passed else "rejected_below_oof_trading_or_classification_gate",
         "live_approval": False,
     }
     artifact = None
