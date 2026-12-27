@@ -26,6 +26,8 @@ TIMEFRAMES = {"5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w"
 NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D"}
 INTERVAL_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000, "1w": 604_800_000}
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{5,20}$")
+ACTIVE_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT")
+PRIMARY_TIMEFRAME = "15m"
 
 
 def _number(value: Any) -> float:
@@ -231,6 +233,18 @@ def health():
     return {"ok": True, "utc": datetime.now(timezone.utc).isoformat()}
 
 
+@app.get("/v1/market/assets")
+def active_assets():
+    return {
+        "system": "ARSLAN PLUS",
+        "active_symbols": list(ACTIVE_SYMBOLS),
+        "primary_timeframe": PRIMARY_TIMEFRAME,
+        "market_data": "binance_primary_nobitex_fallback",
+        "research_enabled": True,
+        "live_trading_enabled": False,
+    }
+
+
 @app.get("/v1/intelligence/status")
 def intelligence_status():
     return {"feature_engine": "implemented", "predictive_model": "untrained", "decision": "WAIT", "reason": "Validated market features are available; no trained model is loaded.", "live_execution": False}
@@ -390,13 +404,16 @@ async def _learning_loop():
     # A short delay lets the API finish startup before the first research cycle.
     await asyncio.sleep(60)
     while True:
-        try:
-            await _run_learning_cycle()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # Keep the API alive if an upstream exchange or a training cycle fails.
-            pass
+        # Research all four active assets sequentially; one provider/model failure
+        # must not prevent the remaining assets from receiving their cycle.
+        for symbol in ACTIVE_SYMBOLS:
+            try:
+                await _run_learning_cycle(symbol, PRIMARY_TIMEFRAME)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Keep the API alive and continue with the next asset.
+                continue
         await asyncio.sleep(LEARNING_INTERVAL_SECONDS)
 
 
