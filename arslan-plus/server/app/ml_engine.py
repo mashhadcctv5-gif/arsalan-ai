@@ -188,6 +188,53 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
     return np.asarray(rows, dtype=float), np.asarray(labels, dtype=int), indices, regimes
 
 
+class RegimeAdaptiveRuleClassifier:
+    """Causal, deterministic trend/range rule used as a benchmark candidate."""
+    def fit(self, X, y):
+        self.classes_ = np.asarray([-1, 0, 1], dtype=int)
+        return self
+
+    def predict_proba(self, X):
+        values = np.asarray(X, dtype=float)
+        rsi = np.nan_to_num(values[:, 7], nan=50.0)
+        regime_bull = np.nan_to_num(values[:, 12], nan=0.0)
+        regime_bear = np.nan_to_num(values[:, 13], nan=0.0)
+        regime_range = np.nan_to_num(values[:, 14], nan=0.0)
+        regime_high_vol = np.nan_to_num(values[:, 15], nan=0.0)
+        regime_transition = np.nan_to_num(values[:, 16], nan=0.0)
+        trend_score = (
+            0.38 * np.tanh(np.nan_to_num(values[:, 11], nan=0.0) / 0.008)
+            + 0.24 * np.tanh(np.nan_to_num(values[:, 6], nan=0.0) / 0.004)
+            + 0.16 * np.tanh(np.nan_to_num(values[:, 20], nan=0.0) / 0.004)
+            + 0.12 * np.tanh(np.nan_to_num(values[:, 17], nan=0.0) / 0.015)
+            + 0.10 * np.tanh(np.nan_to_num(values[:, 18], nan=0.0) / 0.025)
+        )
+        range_position = np.clip(
+            np.nan_to_num(values[:, 23], nan=0.0) /
+            np.maximum(np.nan_to_num(values[:, 23] - values[:, 22], nan=1.0), 1e-8),
+            0.0, 1.0,
+        )
+        mean_reversion_score = (
+            -0.58 * np.tanh((rsi - 50.0) / 16.0)
+            -0.42 * np.tanh((range_position - 0.5) * 3.0)
+        )
+        trend_regime = (regime_bull + regime_bear) > 0.5
+        range_regime = regime_range > 0.5
+        score = np.where(trend_regime, trend_score, np.where(range_regime, mean_reversion_score, 0.0))
+        score = np.clip(score, -1.0, 1.0)
+        # Stand aside in high-volatility and transition regimes until a cleaner setup appears.
+        score = np.where((regime_high_vol > 0.5) | (regime_transition > 0.5), 0.0, score)
+        strength = np.abs(score)
+        directional = 0.34 + 0.35 * strength
+        neutral = 0.55 - 0.25 * strength
+        other = np.maximum(1.0 - directional - neutral, 1e-6)
+        total = directional + neutral + other
+        down = np.where(score < 0, directional, other) / total
+        up = np.where(score > 0, directional, other) / total
+        flat = neutral / total
+        return np.column_stack([down, flat, up])
+
+
 def _models():
     return {
         "logistic_regression": Pipeline([
@@ -218,6 +265,10 @@ def _models():
                 min_samples_leaf=40, l2_regularization=1.0,
                 class_weight="balanced", random_state=42,
             )),
+        ]),
+        "regime_adaptive_rule": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", RegimeAdaptiveRuleClassifier()),
         ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
