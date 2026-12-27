@@ -236,7 +236,7 @@ def _models():
 
 
 
-def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None):
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None, confidence_threshold=ENTRY_CONFIDENCE_THRESHOLD):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
     low = np.asarray([float(v["low"]) for v in candles])
@@ -253,7 +253,7 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         side = -1 if k == 0 else (0 if k == 1 else 1)
         if side and conf > BOLD_CONFIDENCE_THRESHOLD:
             bold += 1
-        if not side or conf < ENTRY_CONFIDENCE_THRESHOLD or idx <= next_free:
+        if not side or conf < float(confidence_threshold) or idx <= next_free:
             continue
         if allowed is not None and regime not in allowed:
             continue
@@ -457,6 +457,35 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(adjusted_fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
+            # Choose the entry-confidence cutoff on inner folds only. Prefer
+            # thresholds that meet all trading gates before optimizing return.
+            inner_max_index = int(indices[fold_edges[2] - 1])
+            threshold_candidates = []
+            for candidate_threshold in (0.40, 0.45, 0.50, 0.525, 0.55, 0.575, 0.60, 0.625, 0.65, 0.675, 0.70, 0.75):
+                candidate_trade = _oof_trade_metrics(
+                    candles, fold_indices, observed_probabilities, horizon,
+                    float(fee_bps_per_side), float(slippage_bps_per_side),
+                    cost_aware_threshold, stop_loss_atr, fold_regimes,
+                    max_index=inner_max_index, confidence_threshold=candidate_threshold,
+                )
+                trades = int(candidate_trade.get("trades", 0))
+                pf = candidate_trade.get("profit_factor")
+                passed_inner = (
+                    trades >= 30
+                    and float(candidate_trade.get("win_rate") or 0.0) >= 0.51
+                    and float(candidate_trade.get("net_total_return", 0.0)) > 0.0
+                    and isinstance(pf, (int, float)) and float(pf) >= 1.20
+                    and float(candidate_trade.get("max_drawdown", -1.0)) >= -0.20
+                )
+                score = (
+                    1 if passed_inner else 0,
+                    float(candidate_trade.get("net_total_return", 0.0)),
+                    float(pf or 0.0),
+                    float(candidate_trade.get("win_rate") or 0.0),
+                    trades,
+                )
+                threshold_candidates.append((score, float(candidate_threshold)))
+            entry_confidence_threshold = max(threshold_candidates, key=lambda item: item[0])[1]
             for fold_number, adjusted in enumerate(adjusted_fold_probabilities):
                 start, end = int(fold_edges[fold_number]), int(fold_edges[fold_number + 1])
                 fold_predicted = class_order[np.argmax(adjusted, axis=1)]
@@ -469,16 +498,15 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                         float(fee_bps_per_side), float(slippage_bps_per_side),
                         cost_aware_threshold, stop_loss_atr, regimes[start:end],
                         max_index=int(indices[end - 1]),
+                        confidence_threshold=entry_confidence_threshold,
                     ),
                 })
-            # Inner-fold model selection must never score trades that resolve
-            # in the untouched outer approval fold.
-            inner_max_index = int(indices[fold_edges[2] - 1])
             trading = _oof_trade_metrics(
                 candles, fold_indices, observed_probabilities, horizon,
                 float(fee_bps_per_side), float(slippage_bps_per_side),
                 cost_aware_threshold, stop_loss_atr, fold_regimes,
                 max_index=inner_max_index,
+                confidence_threshold=entry_confidence_threshold,
             )
             reports[name] = {
                 "oof_trading": trading,
@@ -486,6 +514,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "balanced_accuracy": float(balanced_accuracy_score(observed_y, predicted)),
                 "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
                 "temperature": float(temperature),
+                "entry_confidence_threshold": float(entry_confidence_threshold),
                 "test_samples": int(len(observed_y)),
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
                 "validation_folds": 3,
@@ -578,6 +607,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model.fit(x, y)
     winner_report = reports[winner]
     final_model.arslan_temperature_ = float(winner_report.get("temperature", 1.0))
+    final_model.arslan_confidence_threshold_ = float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD))
+    final_model.arslan_confidence_threshold_ = float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD))
     inner_regime_stats = aggregate_inner_regimes(winner)
     selected_regimes = [
         name for name, stats in inner_regime_stats.items()
@@ -596,6 +627,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             cost_aware_threshold, stop_loss_atr,
             regimes[holdout_start:holdout_end], selected_regimes,
             max_index=int(indices[holdout_end - 1]),
+            confidence_threshold=float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
         )
     outer_holdout = winner_report["fold_metrics"][2]
     candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
@@ -645,6 +677,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "approval_fold": 3,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
         "temperature": float(winner_report.get("temperature", 1.0)),
+        "entry_confidence_threshold": float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
         "regime_filter_applied": bool(selected_regimes),
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
         "passed": gate_passed,
@@ -696,7 +729,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
     regime_eligible = not selected_regimes or latest_regime in selected_regimes
-    decision = direction.upper() if gate_passed and regime_eligible and confidence >= ENTRY_CONFIDENCE_THRESHOLD and direction != "neutral" else "WAIT"
+    decision = direction.upper() if gate_passed and regime_eligible and confidence >= float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)) and direction != "neutral" else "WAIT"
     confidence_tier = (
         "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD
         else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL")
@@ -737,9 +770,10 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "regime_method": "causal_ema_momentum_and_rolling_volatility",
         "confidence": confidence,
         "confidence_percent": round(confidence * 100.0, 2),
+        "confidence_threshold": confidence_threshold,
         "confidence_tier": confidence_tier,
         "confidence_thresholds": {
-            "entry_minimum": ENTRY_CONFIDENCE_THRESHOLD,
+            "entry_minimum": float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
             "bold_strictly_above": BOLD_CONFIDENCE_THRESHOLD,
         },
         "decision": decision,
@@ -816,7 +850,8 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c, p in zip(classes, probabilities_array)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
-    decision = direction.upper() if direction != "neutral" and confidence >= ENTRY_CONFIDENCE_THRESHOLD else "WAIT"
+    confidence_threshold = float(getattr(model, "arslan_confidence_threshold_", ENTRY_CONFIDENCE_THRESHOLD))
+    decision = direction.upper() if direction != "neutral" and confidence >= confidence_threshold else "WAIT"
     return {
         "status": "loaded_validated_artifact",
         "horizon_candles": int(re.search(r"_h(\d+)_", Path(artifact_path).name).group(1)) if re.search(r"_h(\d+)_", Path(artifact_path).name) else 3,
