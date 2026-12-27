@@ -211,6 +211,27 @@ def _models():
             ("model", ExtraTreesClassifier(n_estimators=30, max_depth=8, min_samples_leaf=5,
                                            class_weight="balanced", random_state=42, n_jobs=1)),
         ]),
+        "soft_voting_unweighted": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", VotingClassifier(
+                estimators=[
+                    ("logistic", Pipeline([
+                        ("imputer", SimpleImputer(strategy="median")),
+                        ("scale", StandardScaler()),
+                        ("model", LogisticRegression(max_iter=1200, class_weight=None, C=0.3)),
+                    ])),
+                    ("forest", RandomForestClassifier(
+                        n_estimators=30, max_depth=7, min_samples_leaf=6,
+                        class_weight="balanced_subsample", random_state=51, n_jobs=1,
+                    )),
+                    ("extra", ExtraTreesClassifier(
+                        n_estimators=30, max_depth=8, min_samples_leaf=6,
+                        class_weight="balanced", random_state=51, n_jobs=1,
+                    )),
+                ],
+                voting="soft", weights=[1, 2, 1], n_jobs=1,
+            )),
+        ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
             ("model", VotingClassifier(
