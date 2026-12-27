@@ -418,8 +418,41 @@ _learning_runtime: dict[str, Any] = {
 }
 
 
+LEARNING_TRAINING_DAYS = 30
+
+
+async def _get_learning_data(symbol: str, timeframe: str):
+    """Fetch a meaningful historical window for model training, not only the latest 500 bars."""
+    days = LEARNING_TRAINING_DAYS
+    primary_error = None
+    try:
+        candles = await _binance_history(symbol, timeframe, days)
+        provider = "binance"
+    except Exception as exc:
+        primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+        countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
+        try:
+            candles = await _nobitex(symbol, timeframe, countback)
+            provider = "nobitex"
+            # Drop a potentially still-forming candle from the fallback feed.
+            interval_ms = INTERVAL_MS[timeframe]
+            current_open = (int(datetime.now(timezone.utc).timestamp() * 1000) // interval_ms) * interval_ms
+            candles = [c for c in candles if int(c["timestamp"]) < current_open]
+            candles = _validate_candles(candles)
+        except Exception as fallback_exc:
+            raise HTTPException(status_code=502, detail={
+                "message": "Historical learning data unavailable from Binance and Nobitex.",
+                "binance_error": primary_error,
+                "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
+            }) from fallback_exc
+    return symbol, candles, provider, primary_error
+
+
 async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500):
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+    symbol = symbol.upper()
+    if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="Unsupported learning market or timeframe")
+    symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
     outcomes = await asyncio.to_thread(settle_signal_predictions, symbol, timeframe, candles)
     artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
@@ -428,6 +461,7 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
+    saved["training_window_days"] = LEARNING_TRAINING_DAYS
     saved["signal_outcomes_settled_this_cycle"] = outcomes["settled"]
     saved["signal_outcomes_pending"] = outcomes["pending"]
 
