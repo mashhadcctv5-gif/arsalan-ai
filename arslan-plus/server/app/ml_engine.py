@@ -307,7 +307,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        fee_bps_per_side: float = 1.0,
                        slippage_bps_per_side: float | None = None,
                        cost_buffer_bps: float = 2.0,
-                        stop_loss_atr: float = 1.0) -> dict[str, Any]:
+                        stop_loss_atr: float = 1.5) -> dict[str, Any]:
     if len(candles) < 220:
         return {"status": "insufficient_history", "required_candles": 220,
                 "received_candles": len(candles), "decision": "WAIT"}
