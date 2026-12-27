@@ -49,6 +49,8 @@ FEATURE_NAMES = (
     "return_24", "return_48", "atr_pct_14", "ema20_slope_5", "ema50_slope_10",
     "distance_high_20", "distance_low_20", "volume_zscore_20",
     "upper_wick_pct", "lower_wick_pct", "realized_vol_48",
+    "return_96", "return_192", "return_384", "ema_gap_50_200",
+    "ema200_slope_24", "volatility_ratio_14_48",
 )
 CLASS_NAMES = {-1: "down", 0: "neutral", 1: "up"}
 ENTRY_CONFIDENCE_THRESHOLD = 0.55
@@ -148,9 +150,10 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
     regimes = _regime_series(close)
     ema12_series, ema26_series = _ema_series(close, 12), _ema_series(close, 26)
     ema20_series, ema50_series = _ema_series(close, 20), _ema_series(close, 50)
+    ema200_series = _ema_series(close, 200)
 
     # Every feature at t uses data no later than t. The label uses t+horizon.
-    for i in range(50, len(close) - horizon):
+    for i in range(384, len(close) - horizon):
         def ret(k: int) -> float:
             return close[i] / close[i-k] - 1.0
 
@@ -184,6 +187,11 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
             float((high[i]-max(opn[i],close[i]))/close[i]),
             float((min(opn[i],close[i])-low[i])/close[i]),
             float(np.std(np.diff(np.log(close[i-48:i+1])))),
+            ret(96), ret(192), ret(384),
+            float((ema50_series[i]-ema200_series[i])/close[i]),
+            float(ema200_series[i]/ema200_series[i-24]-1.0),
+            float(np.std(np.diff(np.log(close[i-13:i+1]))) /
+                  (np.std(np.diff(np.log(close[i-47:i+1]))) + 1e-12)),
         ])
         # Match the executable OOF trade: enter at the next candle open,
         # size barriers from ATR known at t, and inspect the next horizon candles.
@@ -728,6 +736,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     def ret(k): return close[i]/close[i-k]-1.0
     e12, e26 = _ema_last(close[:i+1], 12), _ema_last(close[:i+1], 26)
     e20, e50 = _ema_last(close[:i+1], 20), _ema_last(close[:i+1], 50)
+    e200 = _ema_last(close[:i+1], 200)
+    e200_prev = _ema_last(close[:i-23], 200)
     ch = np.diff(close[i-14:i+1]); g=np.maximum(ch,0).mean(); l=np.maximum(-ch,0).mean()
     rsi = 100.0 if l == 0 and g > 0 else (50.0 if l == 0 else 100.0-100.0/(1.0+g/l))
     vm = volume[i-19:i+1].mean()
@@ -821,7 +831,7 @@ def is_compatible_artifact(artifact_path: str) -> bool:
 
 def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> dict[str, Any]:
     """Predict the next horizon class from a previously validated, persisted model."""
-    if len(candles) < 70:
+    if len(candles) < 400:
         return {"status": "insufficient_history", "decision": "WAIT"}
     model = joblib.load(artifact_path)
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
@@ -837,6 +847,8 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
     ema12_series, ema26_series = _ema_series(close, 12), _ema_series(close, 26)
     e12, e26 = ema12_series[i], ema26_series[i]
     e20, e50 = _ema_last(close[:i+1], 20), _ema_last(close[:i+1], 50)
+    e200 = _ema_last(close[:i+1], 200)
+    e200_prev = _ema_last(close[:i-23], 200)
     changes = np.diff(close[i-14:i+1])
     gains, losses = np.maximum(changes, 0).mean(), np.maximum(-changes, 0).mean()
     rsi = 100.0 if losses == 0 and gains > 0 else (50.0 if losses == 0 else 100.0 - 100.0/(1.0+gains/losses))
@@ -860,6 +872,11 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
         float((high[i]-max(opn[i],close[i]))/close[i]),
         float((min(opn[i],close[i])-low[i])/close[i]),
         float(np.std(np.diff(np.log(close[i-48:i+1])))),
+        ret(96), ret(192), ret(384),
+        float((e50-e200)/close[i]),
+        float(e200/e200_prev-1.0),
+        float(np.std(np.diff(np.log(close[i-13:i+1]))) /
+              (np.std(np.diff(np.log(close[i-47:i+1]))) + 1e-12)),
     ]], dtype=float)
     # Persistent Railway volumes can contain candidates from an older feature schema.
     # Reject stale artifacts safely instead of failing the public signal endpoint.
