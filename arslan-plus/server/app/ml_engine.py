@@ -63,6 +63,50 @@ def _regime_at(close: np.ndarray, index: int) -> str:
     return "transition"
 
 
+
+def _ema_series(values: np.ndarray, period: int) -> np.ndarray:
+    out = np.empty(len(values), dtype=float)
+    seed = float(np.mean(values[:period]))
+    out[:period] = seed
+    alpha = 2.0 / (period + 1)
+    current = seed
+    for i in range(period, len(values)):
+        current = alpha * float(values[i]) + (1.0-alpha) * current
+        out[i] = current
+    return out
+
+
+def _regime_series(close: np.ndarray) -> list[str]:
+    """Precompute causal regimes for longer training windows."""
+    n = len(close)
+    log_returns = np.diff(np.log(close))
+    volatility = np.zeros(n, dtype=float)
+    for i in range(14, n):
+        volatility[i] = float(np.std(log_returns[i-14:i]))
+    ema20 = _ema_series(close, 20)
+    ema50 = _ema_series(close, 50)
+    result = []
+    for i in range(n):
+        if i < 50:
+            result.append("transition")
+            continue
+        baseline = float(np.median(volatility[max(50, i-100):i+1]))
+        if baseline > 0 and volatility[i] > baseline * 1.5:
+            result.append("high_volatility")
+            continue
+        gap = (ema20[i]-ema50[i])/close[i]
+        momentum = close[i]/close[i-12]-1.0
+        if gap > 0.0015 and momentum > 0:
+            result.append("bull_trend")
+        elif gap < -0.0015 and momentum < 0:
+            result.append("bear_trend")
+        elif abs(gap) <= 0.0015 and abs(momentum) <= 0.01:
+            result.append("range")
+        else:
+            result.append("transition")
+    return result
+
+
 def _regime_vector(regime: str) -> list[float]:
     return [1.0 if regime == name else 0.0 for name in REGIME_NAMES]
 
@@ -73,17 +117,18 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
     low = np.asarray([float(c["low"]) for c in candles], dtype=float)
     opn = np.asarray([float(c["open"]) for c in candles], dtype=float)
     volume = np.asarray([float(c["volume"]) for c in candles], dtype=float)
-    rows, labels, indices, regimes = [], [], [], []
+    rows, labels, indices = [], [], []
+    regimes = _regime_series(close)
+    ema12_series, ema26_series = _ema_series(close, 12), _ema_series(close, 26)
+    ema20_series, ema50_series = _ema_series(close, 20), _ema_series(close, 50)
 
     # Every feature at t uses data no later than t. The label uses t+horizon.
     for i in range(50, len(close) - horizon):
         def ret(k: int) -> float:
             return close[i] / close[i-k] - 1.0
 
-        ema12 = _ema_last(close[:i+1], 12)
-        ema26 = _ema_last(close[:i+1], 26)
-        ema20 = _ema_last(close[:i+1], 20)
-        ema50 = _ema_last(close[:i+1], 50)
+        ema12, ema26 = ema12_series[i], ema26_series[i]
+        ema20, ema50 = ema20_series[i], ema50_series[i]
         changes = np.diff(close[i-14:i+1])
         gains = np.maximum(changes, 0).mean()
         losses = np.maximum(-changes, 0).mean()
@@ -94,8 +139,7 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
                         np.maximum(np.abs(high[i-13:i+1] - close[i-14:i]),
                                    np.abs(low[i-13:i+1] - close[i-14:i])))
         atr = float(np.mean(tr))
-        regime = _regime_at(close, i)
-        regimes.append(regime)
+        regime = regimes[i]
         rows.append([
             ret(1), ret(3), ret(6), (high[i]-low[i])/close[i],
             (close[i]-opn[i])/close[i],
