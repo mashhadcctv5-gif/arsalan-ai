@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from pathlib import Path
 
-from .ml_engine import train_walk_forward, predict_from_artifact
+from .ml_engine import train_walk_forward, predict_from_artifact, is_compatible_artifact
 from .indicator_engine import calculate_indicators
 from .learning_engine import record_training_run, learning_status, record_signal_prediction, settle_signal_predictions, signal_learning_summary
 from .backtest_engine import compare_strategies
@@ -255,7 +255,8 @@ def active_assets():
 def _latest_model_artifact(symbol: str, timeframe: str = PRIMARY_TIMEFRAME) -> Path | None:
     folder = Path("/data/models/candidates")
     candidates = sorted(folder.glob(f"{symbol}_{timeframe}_*.joblib"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
-    return candidates[0] if candidates else None
+    # Ignore persistent-volume artifacts trained with the obsolete feature schema.
+    return next((candidate for candidate in candidates if is_compatible_artifact(str(candidate))), None)
 
 
 @app.get("/v1/intelligence/status")
@@ -429,6 +430,28 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     saved["primary_error"] = primary_error
     saved["signal_outcomes_settled_this_cycle"] = outcomes["settled"]
     saved["signal_outcomes_pending"] = outcomes["pending"]
+
+    # Autonomous market scan: record one validated-model prediction per closed candle.
+    artifact = _latest_model_artifact(symbol, timeframe)
+    if artifact is not None:
+        prediction = await asyncio.to_thread(predict_from_artifact, candles, str(artifact))
+        if prediction.get("status") == "loaded_validated_artifact":
+            await asyncio.to_thread(
+                record_signal_prediction, symbol, timeframe, int(candles[-1]["timestamp"]),
+                str(prediction.get("predicted_class", "neutral")),
+                float(prediction.get("confidence", 0.0)),
+                float(candles[-1]["close"]), 3,
+            )
+            saved["automatic_signal_scan"] = {
+                "status": "prediction_recorded",
+                "predicted_class": prediction.get("predicted_class"),
+                "confidence": prediction.get("confidence"),
+                "candle_timestamp": int(candles[-1]["timestamp"]),
+            }
+        else:
+            saved["automatic_signal_scan"] = {"status": prediction.get("status", "prediction_unavailable")}
+    else:
+        saved["automatic_signal_scan"] = {"status": "no_compatible_validated_model"}
     return saved
 
 
