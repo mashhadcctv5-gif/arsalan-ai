@@ -2,14 +2,13 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
-from itertools import product
 import hashlib
 import re
 
 import joblib
 
 import numpy as np
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier, VotingClassifier, HistGradientBoostingClassifier
+from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier, VotingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
@@ -212,14 +211,6 @@ def _models():
             ("model", ExtraTreesClassifier(n_estimators=20, max_depth=8, min_samples_leaf=5,
                                            class_weight="balanced", random_state=42, n_jobs=1)),
         ]),
-        "hist_gradient_boosting": Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("model", HistGradientBoostingClassifier(
-                max_iter=120, learning_rate=0.05, max_leaf_nodes=15,
-                min_samples_leaf=30, l2_regularization=2.0,
-                class_weight="balanced", random_state=44,
-            )),
-        ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
             ("model", VotingClassifier(
@@ -339,10 +330,11 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
     }
 
 
-def _apply_class_bias(probabilities: np.ndarray, bias: list[float] | tuple[float, ...]) -> np.ndarray:
-    adjusted = np.asarray(probabilities, dtype=float) * np.asarray(bias, dtype=float)[None, :]
-    adjusted = np.clip(adjusted, 1e-12, None)
-    return adjusted / adjusted.sum(axis=1, keepdims=True)
+def _apply_temperature(probabilities: np.ndarray, temperature: float) -> np.ndarray:
+    values = np.log(np.clip(np.asarray(probabilities, dtype=float), 1e-12, 1.0)) / float(temperature)
+    values -= np.max(values, axis=1, keepdims=True)
+    exp_values = np.exp(values)
+    return exp_values / exp_values.sum(axis=1, keepdims=True)
 
 
 def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
@@ -444,55 +436,23 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     "validation_end_index": int(indices[validation_end - 1]),
                 })
 
-            # Calibrate class priors only on inner folds: rank candidate class biases
-            # on fold 1, select on fold 2, and keep fold 3 untouched for approval.
-            class_bias = [1.0, 1.0, 1.0]
+            # Select probability temperature on inner fold 2; fold 3 remains untouched.
+            temperature = 1.0
             if len(fold_probabilities) >= 2:
-                p1, p2 = fold_probabilities[0], fold_probabilities[1]
-                y1, y2 = fold_y[0], fold_y[1]
-                candidates = []
-                for bias_tuple in product((0.65, 0.8, 0.95, 1.0, 1.05, 1.2, 1.4), repeat=3):
-                    adjusted1 = _apply_class_bias(p1, bias_tuple)
-                    pred1 = class_order[np.argmax(adjusted1, axis=1)]
-                    ba1 = float(balanced_accuracy_score(y1, pred1))
-                    ll1 = float(log_loss(y1, adjusted1, labels=class_order))
-                    candidates.append((ba1, -ll1, bias_tuple))
-                candidates.sort(reverse=True)
-                best_score = None
-                best_bias = class_bias
-                fold2_start, fold2_end = int(fold_edges[1]), int(fold_edges[2])
-                fold2_indices = indices[fold2_start:fold2_end]
-                fold2_regimes = regimes[fold2_start:fold2_end]
-                fold2_max_index = int(indices[fold2_end - 1])
-                for _, _, bias_tuple in candidates[:20]:
-                    adjusted2 = _apply_class_bias(p2, bias_tuple)
-                    pred2 = class_order[np.argmax(adjusted2, axis=1)]
-                    ba2 = float(balanced_accuracy_score(y2, pred2))
-                    ll2 = float(log_loss(y2, adjusted2, labels=class_order))
-                    trade2 = _oof_trade_metrics(
-                        candles, fold2_indices, adjusted2, horizon,
-                        float(fee_bps_per_side), float(slippage_bps_per_side),
-                        cost_aware_threshold, stop_loss_atr, fold2_regimes,
-                        max_index=fold2_max_index,
-                    )
-                    if int(trade2.get("trades", 0)) < 10:
-                        continue
-                    score = (
-                        ba2, -ll2,
-                        float(trade2.get("net_total_return", 0.0)),
-                        float(trade2.get("profit_factor") or 0.0),
-                    )
-                    if best_score is None or score > best_score:
-                        best_score, best_bias = score, list(bias_tuple)
-                raw2 = class_order[np.argmax(p2, axis=1)]
-                raw_ba2 = float(balanced_accuracy_score(y2, raw2))
-                raw_ll2 = float(log_loss(y2, p2, labels=class_order))
-                if (best_score is not None and best_score[0] >= raw_ba2 + 0.005
-                        and -best_score[1] <= raw_ll2 + 0.03):
-                    class_bias = best_bias
+                p2, y2 = fold_probabilities[1], fold_y[1]
+                raw_loss = float(log_loss(y2, p2, labels=class_order))
+                raw_ba = float(balanced_accuracy_score(y2, class_order[np.argmax(p2, axis=1)]))
+                best_loss, best_temperature = raw_loss, 1.0
+                for candidate_temperature in (0.6, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5):
+                    calibrated = _apply_temperature(p2, candidate_temperature)
+                    candidate_loss = float(log_loss(y2, calibrated, labels=class_order))
+                    candidate_ba = float(balanced_accuracy_score(y2, class_order[np.argmax(calibrated, axis=1)]))
+                    if candidate_ba >= raw_ba - 0.005 and candidate_loss < best_loss - 0.001:
+                        best_loss, best_temperature = candidate_loss, candidate_temperature
+                temperature = best_temperature
 
             adjusted_fold_probabilities = [
-                _apply_class_bias(probabilities, class_bias) for probabilities in fold_probabilities
+                _apply_temperature(probabilities, temperature) for probabilities in fold_probabilities
             ]
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(adjusted_fold_probabilities)
@@ -525,7 +485,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "accuracy": float(accuracy_score(observed_y, predicted)),
                 "balanced_accuracy": float(balanced_accuracy_score(observed_y, predicted)),
                 "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
-                "class_bias": class_bias,
+                "temperature": float(temperature),
                 "test_samples": int(len(observed_y)),
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
                 "validation_folds": 3,
@@ -617,7 +577,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
-    final_model.arslan_class_bias_ = list(winner_report.get("class_bias", [1.0, 1.0, 1.0]))
+    final_model.arslan_temperature_ = float(winner_report.get("temperature", 1.0))
     inner_regime_stats = aggregate_inner_regimes(winner)
     selected_regimes = [
         name for name, stats in inner_regime_stats.items()
@@ -684,7 +644,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "selection_folds": [1, 2],
         "approval_fold": 3,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
-        "class_bias": list(winner_report.get("class_bias", [1.0, 1.0, 1.0])),
+        "temperature": float(winner_report.get("temperature", 1.0)),
         "regime_filter_applied": bool(selected_regimes),
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
         "passed": gate_passed,
@@ -731,9 +691,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
 ]])
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
-    class_bias = np.asarray(winner_report.get("class_bias", [1.0, 1.0, 1.0]), dtype=float)
-    proba = proba * np.asarray([class_bias[int(np.where(class_order == int(c))[0][0])] for c in model_classes])
-    proba = proba / proba.sum()
+    proba = _apply_temperature(np.asarray([proba]), float(winner_report.get("temperature", 1.0)))[0]
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
@@ -852,11 +810,9 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
                 "expected_features": fitted_features, "current_features": int(row.shape[1])}
     probabilities_array = model.predict_proba(row)[0]
     classes = model.named_steps["model"].classes_
-    class_bias = np.asarray(getattr(model, "arslan_class_bias_", [1.0, 1.0, 1.0]), dtype=float)
-    probabilities_array = probabilities_array * np.asarray([
-        class_bias[int(np.where(np.asarray([-1, 0, 1]) == int(c))[0][0])] for c in classes
-    ])
-    probabilities_array = probabilities_array / probabilities_array.sum()
+    probabilities_array = _apply_temperature(
+        np.asarray([probabilities_array]), float(getattr(model, "arslan_temperature_", 1.0))
+    )[0]
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c, p in zip(classes, probabilities_array)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
