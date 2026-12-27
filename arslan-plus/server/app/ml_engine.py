@@ -197,18 +197,18 @@ def _models():
         ]),
         "random_forest": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("model", RandomForestClassifier(n_estimators=100, max_depth=7, min_samples_leaf=5,
+            ("model", RandomForestClassifier(n_estimators=60, max_depth=7, min_samples_leaf=5,
                                              class_weight="balanced_subsample", random_state=42,
                                              n_jobs=1)),
         ]),
         "extra_trees": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("model", ExtraTreesClassifier(n_estimators=100, max_depth=8, min_samples_leaf=5,
+            ("model", ExtraTreesClassifier(n_estimators=60, max_depth=8, min_samples_leaf=5,
                                            class_weight="balanced", random_state=42, n_jobs=1)),
         ]),
         "hist_gradient_boosting": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("model", HistGradientBoostingClassifier(max_iter=150, learning_rate=0.06,
+            ("model", HistGradientBoostingClassifier(max_iter=100, learning_rate=0.06,
                                                       max_leaf_nodes=15, l2_regularization=1.0,
                                                       random_state=42)),
         ]),
@@ -222,11 +222,11 @@ def _models():
                         ("model", LogisticRegression(max_iter=1000, class_weight="balanced", C=0.5)),
                     ])),
                     ("forest", RandomForestClassifier(
-                        n_estimators=120, max_depth=7, min_samples_leaf=6,
+                        n_estimators=60, max_depth=7, min_samples_leaf=6,
                         class_weight="balanced_subsample", random_state=43, n_jobs=1,
                     )),
                     ("extra", ExtraTreesClassifier(
-                        n_estimators=120, max_depth=8, min_samples_leaf=6,
+                        n_estimators=60, max_depth=8, min_samples_leaf=6,
                         class_weight="balanced", random_state=43, n_jobs=1,
                     )),
                 ],
