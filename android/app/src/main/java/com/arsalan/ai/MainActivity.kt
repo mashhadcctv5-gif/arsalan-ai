@@ -14,7 +14,7 @@ import android.widget.ProgressBar
 class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var progress: ProgressBar
-    private val dashboardUrl = "https://arslan-server-production.up.railway.app/dashboard"
+    private val dashboardUrl = "https://arslan-plus-api-development.up.railway.app/dashboard"
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,7 +48,7 @@ class MainActivity : Activity() {
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val url = request?.url ?: return false
-                    return url.scheme != "https" || url.host != "arslan-server-production.up.railway.app"
+                    return url.scheme != "https" || url.host != "arslan-plus-api-development.up.railway.app"
                 }
             }
             webChromeClient = WebChromeClient()
