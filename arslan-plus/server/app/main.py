@@ -352,7 +352,7 @@ async def model_analysis(
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days)
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
-        symbol=symbol, fee_bps_per_side=1.0, stop_loss_atr=stop_loss_atr,
+        symbol=symbol, fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr,
         entry_confidence_threshold=entry_confidence_threshold,
     )
     return {
@@ -380,7 +380,7 @@ async def historical_backtest(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
     days: int = Query(90, ge=7, le=180),
-    fee_bps: float = Query(1.0, ge=0.0, le=100.0),
+    fee_bps: float = Query(5.0, ge=0.0, le=100.0),
     slippage_bps: float | None = Query(None, ge=0.0, le=100.0),
 ):
     symbol = symbol.upper()
@@ -388,7 +388,7 @@ async def historical_backtest(
         raise HTTPException(status_code=400, detail="Invalid symbol format")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
-    # Default execution-cost profile: 0.01% fee per side; estimated slippage
+    # Default execution-cost profile: 0.05% fee per side; estimated slippage
     # is 0.03% per side for BTC and 0.05% per side for DOGE, ZEC, and PEPE.
     # An explicit slippage_bps query parameter overrides the asset profile.
     if slippage_bps is None:
@@ -481,7 +481,7 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=0.002,
-        artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=1.0,
+        artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=5.0,
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
