@@ -26,7 +26,7 @@ TIMEFRAMES = {"5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w"
 NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D"}
 INTERVAL_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000, "1w": 604_800_000}
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{5,20}$")
-ACTIVE_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT")
+ACTIVE_SYMBOLS = ("BTCUSDT", "DOGEUSDT", "ZECUSDT", "PEPEUSDT")
 PRIMARY_TIMEFRAME = "15m"
 
 
@@ -351,10 +351,10 @@ async def historical_backtest(
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
     # Default execution-cost profile: 0.01% fee per side; estimated slippage
-    # is 0.03% per side for BTC/ETH and 0.05% for SOL/DOGE.
+    # is 0.03% per side for BTC and 0.05% per side for DOGE, ZEC, and PEPE.
     # An explicit slippage_bps query parameter overrides the asset profile.
     if slippage_bps is None:
-        slippage_bps = 5.0 if symbol in {"SOLUSDT", "DOGEUSDT"} else 3.0
+        slippage_bps = 3.0 if symbol == "BTCUSDT" else 5.0
     primary_error = None
     try:
         candles = await _binance_history(symbol, timeframe, days)
