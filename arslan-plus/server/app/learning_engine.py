@@ -43,10 +43,16 @@ def _connect() -> sqlite3.Connection:
             symbol TEXT NOT NULL, timeframe TEXT NOT NULL, candle_timestamp INTEGER NOT NULL,
             predicted_class TEXT NOT NULL, confidence REAL, reference_price REAL NOT NULL,
             horizon_candles INTEGER NOT NULL DEFAULT 3, settled INTEGER NOT NULL DEFAULT 0,
-            settled_at TEXT, realized_return REAL, actual_class TEXT, correct INTEGER,
+            settled_at TEXT, realized_return REAL, actual_class TEXT, correct INTEGER, trade_return_net REAL, trade_win INTEGER,
             UNIQUE(symbol, timeframe, candle_timestamp)
         )
     """)
+    # Migrate persistent databases created before trade-level outcome tracking.
+    existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(signal_predictions)").fetchall()}
+    if "trade_return_net" not in existing_columns:
+        conn.execute("ALTER TABLE signal_predictions ADD COLUMN trade_return_net REAL")
+    if "trade_win" not in existing_columns:
+        conn.execute("ALTER TABLE signal_predictions ADD COLUMN trade_win INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_signal_predictions_pending ON signal_predictions(settled, symbol, candle_timestamp)")
     conn.commit()
     return conn
@@ -173,11 +179,21 @@ def settle_signal_predictions(symbol: str, timeframe: str,
                     continue
                 realized = by_time[future_ts] / float(reference) - 1.0
                 actual = "up" if realized > neutral_threshold else ("down" if realized < -neutral_threshold else "neutral")
+                # Directional paper-trade result after estimated round-trip costs.
+                if predicted in ("up", "down"):
+                    direction = 1.0 if predicted == "up" else -1.0
+                    slippage_bps = 3.0 if symbol == "BTCUSDT" else 5.0
+                    round_trip_cost = 2.0 * (1.0 + slippage_bps) / 10_000.0
+                    trade_return_net = direction * realized - round_trip_cost
+                    trade_win = int(trade_return_net > 0.0)
+                else:
+                    trade_return_net = None
+                    trade_win = None
                 conn.execute(
                     """UPDATE signal_predictions SET settled=1,settled_at=?,realized_return=?,
-                       actual_class=?,correct=? WHERE id=?""",
+                       actual_class=?,correct=?,trade_return_net=?,trade_win=? WHERE id=?""",
                     (datetime.now(timezone.utc).isoformat(), realized, actual,
-                     int(actual == predicted), row_id),
+                     int(actual == predicted), trade_return_net, trade_win, row_id),
                 )
                 settled += 1
             pending = conn.execute(
@@ -197,9 +213,15 @@ def signal_learning_summary() -> dict[str, Any]:
             total, settled, correct = conn.execute(
                 "SELECT COUNT(*),COALESCE(SUM(settled),0),COALESCE(SUM(CASE WHEN correct=1 THEN 1 ELSE 0 END),0) FROM signal_predictions"
             ).fetchone()
+            trade_total, trade_wins, avg_net_return = conn.execute(
+                """SELECT COUNT(trade_win),COALESCE(SUM(CASE WHEN trade_win=1 THEN 1 ELSE 0 END),0),
+                   AVG(trade_return_net) FROM signal_predictions WHERE settled=1 AND trade_win IS NOT NULL"""
+            ).fetchone()
             rows = conn.execute(
                 """SELECT symbol,COUNT(*),COALESCE(SUM(settled),0),
-                   COALESCE(SUM(CASE WHEN correct=1 THEN 1 ELSE 0 END),0)
+                   COALESCE(SUM(CASE WHEN correct=1 THEN 1 ELSE 0 END),0),
+                   COUNT(trade_win),COALESCE(SUM(CASE WHEN trade_win=1 THEN 1 ELSE 0 END),0),
+                   AVG(trade_return_net)
                    FROM signal_predictions GROUP BY symbol ORDER BY symbol"""
             ).fetchall()
         finally:
@@ -208,10 +230,17 @@ def signal_learning_summary() -> dict[str, Any]:
         "tracked_predictions": int(total), "settled_predictions": int(settled),
         "pending_predictions": int(total-settled),
         "observed_accuracy": (float(correct)/int(settled)) if settled else None,
+        "paper_trade_signals": int(trade_total),
+        "paper_trade_wins": int(trade_wins),
+        "paper_trade_win_rate": (float(trade_wins)/int(trade_total)) if trade_total else None,
+        "average_net_trade_return": float(avg_net_return) if avg_net_return is not None else None,
         "by_symbol": [
             {"symbol": s, "tracked": int(n), "settled": int(done),
-             "correct": int(ok), "accuracy": (float(ok)/int(done)) if done else None}
-            for s,n,done,ok in rows
+             "correct": int(ok), "accuracy": (float(ok)/int(done)) if done else None,
+             "paper_trade_signals": int(trades), "paper_trade_wins": int(wins),
+             "paper_trade_win_rate": (float(wins)/int(trades)) if trades else None,
+             "average_net_trade_return": float(avg) if avg is not None else None}
+            for s,n,done,ok,trades,wins,avg in rows
         ],
-        "accuracy_note": "Measured only after the configured future-candle horizon closes; not a guarantee of future performance."
+        "accuracy_note": "Class accuracy and directional paper-trade performance are reported separately. Paper-trade returns include estimated round-trip fees and slippage; these are simulations, not fills or guarantees."
     }
