@@ -352,6 +352,17 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     }
 
 
+def is_compatible_artifact(artifact_path: str) -> bool:
+    """Return whether a persisted candidate matches the current 17-feature schema."""
+    try:
+        model = joblib.load(artifact_path)
+        imputer = model.named_steps.get("imputer") if hasattr(model, "named_steps") else None
+        fitted_features = len(imputer.statistics_) if imputer is not None and hasattr(imputer, "statistics_") else None
+        return fitted_features == len(FEATURE_NAMES)
+    except Exception:
+        return False
+
+
 def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> dict[str, Any]:
     """Predict the next horizon class from a previously validated, persisted model."""
     if len(candles) < 70:
