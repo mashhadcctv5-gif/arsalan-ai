@@ -336,7 +336,7 @@ async def indicator_analysis(
 async def model_analysis(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
-    days: int = Query(30, ge=7, le=90),
+    days: int = Query(30, ge=7, le=180),
     horizon: int = Query(3, ge=1, le=12),
     neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
 ):
@@ -429,7 +429,7 @@ LEARNING_TRAINING_DAYS = 30
 
 async def _get_learning_data(symbol: str, timeframe: str, days: int | None = None):
     """Fetch a meaningful historical window for model training, not only the latest 500 bars."""
-    days = LEARNING_TRAINING_DAYS if days is None else max(7, min(int(days), 90))
+    days = LEARNING_TRAINING_DAYS if days is None else max(7, min(int(days), 180))
     primary_error = None
     try:
         candles = await _binance_history(symbol, timeframe, days)
