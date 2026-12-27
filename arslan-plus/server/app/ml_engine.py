@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
+
+FEATURE_NAMES = (
+    "return_1", "return_3", "return_6", "range_pct", "body_pct",
+    "ema_gap_12_26", "ema_gap_20_50", "rsi_14", "volatility_14",
+    "volume_ratio_20", "close_location", "momentum_12",
+)
+CLASS_NAMES = {-1: "down", 0: "neutral", 1: "up"}
+
+
+def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
+    close = np.asarray([float(c["close"]) for c in candles], dtype=float)
+    high = np.asarray([float(c["high"]) for c in candles], dtype=float)
+    low = np.asarray([float(c["low"]) for c in candles], dtype=float)
+    opn = np.asarray([float(c["open"]) for c in candles], dtype=float)
+    volume = np.asarray([float(c["volume"]) for c in candles], dtype=float)
+    rows, labels, indices = [], [], []
+
+    # Every feature at t uses data no later than t. The label uses t+horizon.
+    for i in range(50, len(close) - horizon):
+        def ret(k: int) -> float:
+            return close[i] / close[i-k] - 1.0
+
+        ema12 = float(np.mean(close[i-11:i+1]))
+        ema26 = float(np.mean(close[i-25:i+1]))
+        ema20 = float(np.mean(close[i-19:i+1]))
+        ema50 = float(np.mean(close[i-49:i+1]))
+        changes = np.diff(close[i-14:i+1])
+        gains = np.maximum(changes, 0).mean()
+        losses = np.maximum(-changes, 0).mean()
+        rsi = 100.0 if losses == 0 and gains > 0 else (50.0 if losses == 0 else 100.0 - 100.0/(1.0+gains/losses))
+        vol_window = volume[i-19:i+1]
+        vol_mean = float(vol_window.mean())
+        tr = np.maximum(high[i-13:i+1] - low[i-13:i+1],
+                        np.maximum(np.abs(high[i-13:i+1] - close[i-14:i]),
+                                   np.abs(low[i-13:i+1] - close[i-14:i])))
+        rows.append([
+            ret(1), ret(3), ret(6), (high[i]-low[i])/close[i],
+            (close[i]-opn[i])/close[i],
+            (ema12-ema26)/close[i], (ema20-ema50)/close[i],
+            rsi, float(np.std(np.diff(np.log(close[i-14:i+1])))),
+            float(volume[i]/vol_mean) if vol_mean > 0 else 0.0,
+            (close[i]-low[i])/(high[i]-low[i]) if high[i] > low[i] else 0.5,
+            ret(12),
+        ])
+        future_return = close[i+horizon] / close[i] - 1.0
+        labels.append(1 if future_return > threshold else (-1 if future_return < -threshold else 0))
+        indices.append(i)
+
+    return np.asarray(rows, dtype=float), np.asarray(labels, dtype=int), indices
+
+
+def _models():
+    return {
+        "logistic_regression": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scale", StandardScaler()),
+            ("model", LogisticRegression(max_iter=1000, class_weight="balanced")),
+        ]),
+        "random_forest": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", RandomForestClassifier(n_estimators=300, max_depth=7, min_samples_leaf=5,
+                                             class_weight="balanced_subsample", random_state=42,
+                                             n_jobs=-1)),
+        ]),
+        "hist_gradient_boosting": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", HistGradientBoostingClassifier(max_iter=150, learning_rate=0.06,
+                                                      max_leaf_nodes=15, l2_regularization=1.0,
+                                                      random_state=42)),
+        ]),
+    }
+
+
+def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
+                       neutral_threshold: float = 0.002) -> dict[str, Any]:
+    if len(candles) < 220:
+        return {"status": "insufficient_history", "required_candles": 220,
+                "received_candles": len(candles), "decision": "WAIT"}
+
+    x, y, indices = _dataset(candles, horizon, neutral_threshold)
+    if len(x) < 150 or len(np.unique(y)) < 2:
+        return {"status": "insufficient_class_diversity", "samples": len(x),
+                "classes": sorted(int(v) for v in np.unique(y)), "decision": "WAIT"}
+
+    split = int(len(x) * 0.8)
+    x_train, x_test = x[:split], x[split:]
+    y_train, y_test = y[:split], y[split:]
+    present_train = np.unique(y_train)
+    if len(present_train) < 2 or len(np.unique(y_test)) < 2:
+        return {"status": "insufficient_temporal_class_diversity", "decision": "WAIT",
+                "train_classes": present_train.tolist(), "test_classes": np.unique(y_test).tolist()}
+
+    reports = {}
+    fitted = {}
+    for name, model in _models().items():
+        try:
+            model.fit(x_train, y_train)
+            probabilities = model.predict_proba(x_test)
+            classes = model.named_steps["model"].classes_ if isinstance(model, Pipeline) else model.classes_
+            # Log loss requires the same class order for all models; use the trained classes.
+            loss = log_loss(y_test, probabilities, labels=classes)
+            predictions = model.predict(x_test)
+            reports[name] = {
+                "accuracy": float(accuracy_score(y_test, predictions)),
+                "balanced_accuracy": float(balanced_accuracy_score(y_test, predictions)),
+                "log_loss": float(loss),
+                "test_samples": int(len(y_test)),
+                "trained_classes": [CLASS_NAMES[int(c)] for c in classes],
+            }
+            fitted[name] = (model, float(loss))
+        except Exception as exc:
+            reports[name] = {"status": "training_failed", "reason": f"{type(exc).__name__}: {str(exc)[:180]}"}
+
+    if not fitted:
+        return {"status": "all_models_failed", "models": reports, "decision": "WAIT"}
+
+    winner = min(fitted, key=lambda key: fitted[key][1])
+    final_model = _models()[winner]
+    final_model.fit(x, y)
+    latest = _dataset(candles, horizon, neutral_threshold)
+    latest_x = latest[0]
+    # The latest candle has no future label; calculate its feature vector using a
+    # temporary one-step extension whose label is intentionally ignored.
+    close = np.asarray([float(c["close"]) for c in candles], dtype=float)
+    high = np.asarray([float(c["high"]) for c in candles], dtype=float)
+    low = np.asarray([float(c["low"]) for c in candles], dtype=float)
+    opn = np.asarray([float(c["open"]) for c in candles], dtype=float)
+    volume = np.asarray([float(c["volume"]) for c in candles], dtype=float)
+    i = len(close)-1
+    def ret(k): return close[i]/close[i-k]-1.0
+    e12, e26 = close[i-11:i+1].mean(), close[i-25:i+1].mean()
+    e20, e50 = close[i-19:i+1].mean(), close[i-49:i+1].mean()
+    ch = np.diff(close[i-14:i+1]); g=np.maximum(ch,0).mean(); l=np.maximum(-ch,0).mean()
+    rsi = 100.0 if l == 0 and g > 0 else (50.0 if l == 0 else 100.0-100.0/(1.0+g/l))
+    vm = volume[i-19:i+1].mean()
+    latest_row = np.asarray([[ret(1),ret(3),ret(6),(high[i]-low[i])/close[i],
+        (close[i]-opn[i])/close[i],(e12-e26)/close[i],(e20-e50)/close[i],rsi,
+        np.std(np.diff(np.log(close[i-14:i+1]))),volume[i]/vm if vm>0 else 0.0,
+        (close[i]-low[i])/(high[i]-low[i]) if high[i]>low[i] else 0.5,ret(12)]])
+    proba = final_model.predict_proba(latest_row)[0]
+    model_classes = final_model.named_steps["model"].classes_
+    probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
+    direction = max(probabilities, key=probabilities.get)
+    confidence = probabilities[direction]
+    return {
+        "status": "evaluated",
+        "target_definition": {"horizon_candles": horizon, "neutral_band_abs_return": neutral_threshold},
+        "validation": {"method": "chronological_holdout_80_20", "train_samples": int(len(y_train)),
+                       "test_samples": int(len(y_test)), "no_random_shuffle": True},
+        "models": reports,
+        "selected_model": winner,
+        "latest_probabilities": probabilities,
+        "latest_class": direction,
+        "confidence": confidence,
+        "decision": direction.upper() if confidence >= 0.55 and direction != "neutral" else "WAIT",
+        "warning": "Research-only model. Holdout metrics are not a guarantee of future performance; fees, spread and slippage are not yet included. No orders are placed.",
+        "feature_names": list(FEATURE_NAMES),
+    }
