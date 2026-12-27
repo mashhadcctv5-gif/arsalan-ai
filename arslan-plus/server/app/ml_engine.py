@@ -159,6 +159,73 @@ def _models():
     }
 
 
+
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps):
+    close = np.asarray([float(v["close"]) for v in candles])
+    high = np.asarray([float(v["high"]) for v in candles])
+    low = np.asarray([float(v["low"]) for v in candles])
+    opn = np.asarray([float(v["open"]) for v in candles])
+    cost = 2.0 * (fee_bps + slippage_bps) / 10000.0
+    results = []
+    next_free = -1
+    bold = 0
+    for idx, p in zip(indices, probs):
+        k = int(np.argmax(p))
+        conf = float(p[k])
+        side = -1 if k == 0 else (0 if k == 1 else 1)
+        if side and conf > BOLD_CONFIDENCE_THRESHOLD:
+            bold += 1
+        if not side or conf < ENTRY_CONFIDENCE_THRESHOLD or idx <= next_free:
+            continue
+        entry_i = idx + 1
+        if entry_i >= len(close) or idx < 14:
+            continue
+        tr = np.maximum(high[idx-13:idx+1] - low[idx-13:idx+1],
+            np.maximum(np.abs(high[idx-13:idx+1] - close[idx-14:idx]),
+                       np.abs(low[idx-13:idx+1] - close[idx-14:idx])))
+        atr = float(np.mean(tr))
+        entry = float(opn[entry_i])
+        if atr <= 0 or entry <= 0:
+            continue
+        dist = 1.5 * atr
+        tp = entry + side * dist
+        sl = entry - side * dist
+        end_i = min(entry_i + horizon - 1, len(close)-1)
+        exit_i, exit_price, reason = end_i, float(close[end_i]), "time"
+        for j in range(entry_i, end_i+1):
+            take = high[j] >= tp if side > 0 else low[j] <= tp
+            stop = low[j] <= sl if side > 0 else high[j] >= sl
+            if take and stop:
+                exit_i, exit_price, reason = j, float(sl), "same_bar_stop_first"
+                break
+            if stop:
+                exit_i, exit_price, reason = j, float(sl), "stop"
+                break
+            if take:
+                exit_i, exit_price, reason = j, float(tp), "target"
+                break
+        net = side * (exit_price / entry - 1.0) - cost
+        results.append((net, conf, reason))
+        next_free = exit_i
+    rr = np.asarray([v[0] for v in results], dtype=float)
+    wins = int(np.sum(rr > 0))
+    losses = rr[rr < 0]
+    gains = rr[rr > 0]
+    eq = np.cumprod(1.0 + rr) if len(rr) else np.asarray([])
+    dd = float(np.min(eq / np.maximum.accumulate(np.maximum(eq, 1.0)) - 1.0)) if len(eq) else 0.0
+    return {
+        "trades": int(len(rr)), "wins": wins,
+        "win_rate": float(wins/len(rr)) if len(rr) else None,
+        "net_total_return": float(np.prod(1.0+rr)-1.0) if len(rr) else 0.0,
+        "profit_factor": float(gains.sum()/abs(losses.sum())) if len(losses) and len(gains) else None,
+        "max_drawdown": dd, "expectancy_per_trade": float(rr.mean()) if len(rr) else None,
+        "trade_coverage": float(len(rr)/len(indices)) if indices else 0.0,
+        "bold_over_80pct_candidates": int(bold),
+        "bold_over_80pct_trades": int(sum(v[1] > BOLD_CONFIDENCE_THRESHOLD for v in results)),
+        "minimum_win_rate_met": bool(len(rr) >= 30 and wins/len(rr) >= 0.51) if len(rr) else False
+    }
+
+
 def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        neutral_threshold: float = 0.002,
                        artifact_path: str | None = None,
@@ -200,6 +267,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         fold_y = []
         fold_probabilities = []
         fold_regimes = []
+        fold_indices = []
         details = []
         try:
             for fold_number in range(3):
@@ -230,6 +298,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 fold_y.append(valid_y)
                 fold_probabilities.append(aligned)
                 fold_regimes.extend(regimes[validation_start:validation_end])
+                fold_indices.extend(indices[validation_start:validation_end])
                 details.append({
                     "fold": fold_number + 1,
                     "train_samples": int(len(train_y)),
@@ -242,7 +311,9 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
+            trading = _oof_trade_metrics(candles, fold_indices, observed_probabilities, horizon, float(fee_bps_per_side), float(slippage_bps_per_side))
             reports[name] = {
+                "oof_trading": trading,
                 "accuracy": float(accuracy_score(observed_y, predicted)),
                 "balanced_accuracy": float(balanced_accuracy_score(observed_y, predicted)),
                 "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
@@ -284,8 +355,12 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     winner_report = reports[winner]
     candidate_balanced_accuracy = float(winner_report["balanced_accuracy"])
     candidate_log_loss = float(winner_report["log_loss"])
-    gate_passed = candidate_balanced_accuracy >= 0.40 and candidate_log_loss <= 1.05
+    trading_report = winner_report.get("oof_trading", {})
+    gate_passed = (candidate_balanced_accuracy >= 0.40 and candidate_log_loss <= 1.05 and int(trading_report.get("trades", 0)) >= 30 and float(trading_report.get("win_rate") or 0.0) >= 0.51 and float(trading_report.get("net_total_return", 0.0)) > 0.0)
     model_gate = {
+        "minimum_oof_trades": 30,
+        "minimum_oof_net_win_rate": 0.51,
+        "observed_oof_trading": trading_report,
         "passed": gate_passed,
         "minimum_balanced_accuracy": 0.40,
         "maximum_log_loss": 1.05,
@@ -370,7 +445,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "bold_strictly_above": BOLD_CONFIDENCE_THRESHOLD,
         },
         "decision": decision,
-        "warning": "Research-only model. Labels use a neutral band no smaller than estimated round-trip fees and slippage plus a safety buffer. Reported metrics are classification metrics, not net trading returns; spread/market impact and realized execution costs may differ. No orders are placed.",
+        "warning": "Research-only model. Labels use a neutral band no smaller than estimated round-trip fees and slippage plus a safety buffer. The gate also requires at least 30 non-overlapping OOF paper trades, a net win rate of at least 51%, and positive compounded net return; spread and market impact may differ. No orders are placed.",
         "feature_names": list(FEATURE_NAMES),
     }
 
