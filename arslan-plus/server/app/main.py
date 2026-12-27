@@ -359,7 +359,13 @@ async def historical_backtest(
     return {
         "symbol": symbol, "provider": provider, "fallback_used": provider == "nobitex",
         "primary_error": primary_error, "requested_days": days,
-        "actual_candle_count": len(candles), "backtest": result,
+        "actual_candle_count": len(candles),
+        "cost_profile": {
+            "fee_bps_per_side": fee_bps,
+            "slippage_bps_per_side": slippage_bps,
+            "round_trip_cost_bps": 2.0 * (fee_bps + slippage_bps),
+        },
+        "backtest": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
