@@ -444,10 +444,16 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
 
     # Model selection uses only fold 1. Fold 2 is a later, untouched outer
     # holdout and is the sole source of approval metrics (no winner-on-test bias).
-    winner = min(
-        fitted,
-        key=lambda key: reports[key]["fold_metrics"][0]["log_loss"],
-    )
+    def inner_trading_score(model_name):
+        trade = reports[model_name]["fold_metrics"][0]["oof_trading"]
+        has_minimum_activity = int(trade.get("trades", 0)) >= 10
+        return (
+            1 if has_minimum_activity else 0,
+            float(trade.get("net_total_return", 0.0)),
+            float(trade.get("profit_factor") or 0.0),
+            float(reports[model_name]["fold_metrics"][0]["balanced_accuracy"]),
+        )
+    winner = max(fitted, key=inner_trading_score)
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
@@ -494,7 +500,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "balanced_accuracy": candidate_balanced_accuracy,
             "log_loss": candidate_log_loss,
         },
-        "selection_method": "lowest_inner_fold_log_loss_then_untouched_later_outer_holdout",
+        "selection_method": "best_inner_fold_net_trading_return_then_untouched_later_outer_holdout",
         "selection_fold": 1,
         "approval_fold": 2,
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
@@ -572,7 +578,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "fold_details": fold_details.get(winner, []),
             "test_samples": int(winner_report["fold_metrics"][1]["test_samples"]),
             "no_random_shuffle": True,
-            "model_selection": "lowest_inner_fold_log_loss_then_untouched_outer_holdout",
+            "model_selection": "best_inner_fold_net_trading_return_then_untouched_outer_holdout",
         },
         "models": reports,
         "selected_model": winner,
