@@ -230,7 +230,7 @@ def _models():
                         class_weight="balanced", random_state=43, n_jobs=1,
                     )),
                 ],
-                voting="soft", weights=[1, 1, 1], n_jobs=1,
+                voting="soft", weights=[1, 2, 1], n_jobs=1,
             )),
         ]),
     }
