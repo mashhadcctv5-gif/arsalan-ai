@@ -150,12 +150,11 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
             (close[i]-low[i])/(high[i]-low[i]) if high[i] > low[i] else 0.5,
             ret(12), *_regime_vector(regime),
         ])
-        # Trade-outcome label: which 1.5-ATR barrier is touched first?
-        # If both barriers are touched in one candle, mark it neutral (conservative).
-        # If neither is touched within the horizon, use the expiry return only when
-        # it exceeds estimated round-trip costs plus the safety buffer.
-        barrier = max(1.5 * atr, close[i] * threshold)
-        upper, lower = close[i] + barrier, close[i] - barrier
+        # Match the executable OOF trade: enter at the next candle open,
+        # size barriers from ATR known at t, and inspect the next horizon candles.
+        entry = float(opn[i + 1])
+        barrier = max(1.5 * atr, entry * threshold)
+        upper, lower = entry + barrier, entry - barrier
         outcome = 0
         for j in range(i + 1, i + horizon + 1):
             hit_up, hit_down = high[j] >= upper, low[j] <= lower
@@ -169,7 +168,7 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
                 outcome = -1
                 break
         else:
-            expiry_return = close[i+horizon] / close[i] - 1.0
+            expiry_return = close[i+horizon] / entry - 1.0
             outcome = 1 if expiry_return > threshold else (-1 if expiry_return < -threshold else 0)
         labels.append(outcome)
         indices.append(i)
@@ -223,7 +222,8 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps):
         if not side or conf < ENTRY_CONFIDENCE_THRESHOLD or idx <= next_free:
             continue
         entry_i = idx + 1
-        if entry_i >= len(close) or idx < 14:
+        # Never score a trade whose full evaluation horizon is unavailable.
+        if entry_i + horizon - 1 >= len(close) or idx < 14:
             continue
         tr = np.maximum(high[idx-13:idx+1] - low[idx-13:idx+1],
             np.maximum(np.abs(high[idx-13:idx+1] - close[idx-14:idx]),
@@ -256,8 +256,9 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps):
     wins = int(np.sum(rr > 0))
     losses = rr[rr < 0]
     gains = rr[rr > 0]
-    eq = np.cumprod(1.0 + rr) if len(rr) else np.asarray([])
-    dd = float(np.min(eq / np.maximum.accumulate(np.maximum(eq, 1.0)) - 1.0)) if len(eq) else 0.0
+    wealth = np.concatenate(([1.0], np.cumprod(1.0 + rr))) if len(rr) else np.asarray([1.0])
+    peaks = np.maximum.accumulate(wealth)
+    dd = float(np.min(wealth / peaks - 1.0)) if len(rr) else 0.0
     return {
         "trades": int(len(rr)), "wins": wins,
         "win_rate": float(wins/len(rr)) if len(rr) else None,
@@ -459,7 +460,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     ch = np.diff(close[i-14:i+1]); g=np.maximum(ch,0).mean(); l=np.maximum(-ch,0).mean()
     rsi = 100.0 if l == 0 and g > 0 else (50.0 if l == 0 else 100.0-100.0/(1.0+g/l))
     vm = volume[i-19:i+1].mean()
-    latest_regime = _regime_at(close, i)
+    latest_regime = _regime_series(close)[-1]
     latest_row = np.asarray([[ret(1),ret(3),ret(6),(high[i]-low[i])/close[i],
         (close[i]-opn[i])/close[i],(e12-e26)/close[i],(e20-e50)/close[i],rsi,
         np.std(np.diff(np.log(close[i-14:i+1]))),volume[i]/vm if vm>0 else 0.0,
@@ -496,7 +497,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "fold_details": fold_details.get(winner, []),
             "test_samples": int(winner_report["test_samples"]),
             "no_random_shuffle": True,
-            "model_selection": "lowest_aggregated_out_of_fold_log_loss",
+            "model_selection": "trading_gate_then_lowest_log_loss_fallback",
         },
         "models": reports,
         "selected_model": winner,
