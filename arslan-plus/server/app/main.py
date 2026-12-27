@@ -336,7 +336,7 @@ async def indicator_analysis(
 async def model_analysis(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
-    days: int = Query(30, ge=7, le=180),
+    days: int = Query(180, ge=7, le=180),
     horizon: int = Query(3, ge=1, le=12),
     neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
 ):
@@ -424,7 +424,7 @@ _learning_runtime: dict[str, Any] = {
 }
 
 
-LEARNING_TRAINING_DAYS = 30
+LEARNING_TRAINING_DAYS = 180
 
 
 async def _get_learning_data(symbol: str, timeframe: str, days: int | None = None):
