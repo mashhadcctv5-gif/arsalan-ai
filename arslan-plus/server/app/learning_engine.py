@@ -128,7 +128,7 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
             "training_window_days": 365,
             "minimum_confidence_for_signal": 0.55,
             "bold_confidence_strictly_above": 0.80,
-            "validation": "expanding_window_purged_walk_forward",
+            "validation": "two_stage_expanding_walk_forward_with_untouched_final_holdout",
             "live_orders": False,
         },
         "note": "This registry stores training/evaluation history. A run is not promoted to live execution; each report remains research-only.",
