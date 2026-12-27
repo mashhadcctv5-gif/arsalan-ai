@@ -12,7 +12,7 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: arslan-plus/server
@@ -29,66 +29,72 @@ jobs:
         run: python -m compileall -q app main.py
       - name: Verify both FastAPI entrypoints
         run: python -c "from app.main import app; from main import app as compatibility_app; assert app is compatibility_app; print('FastAPI entrypoints OK')"
-      - name: Run ZEC walk-forward research on isolated sandbox
+      - name: Compare ZEC timeframes and prediction horizons on isolated sandbox
         env:
           ARSLAN_RESEARCH_URL: https://arslan-plus-api-2a1d0f53c5307a23.up.railway.app
         run: |
           python - <<'PY'
           import json
           import os
+          import urllib.parse
           import urllib.request
 
-          url = os.environ["ARSLAN_RESEARCH_URL"] + (
-              "/v1/analysis/model?symbol=ZECUSDT&timeframe=15m&days=520"
-              "&horizon=6&neutral_threshold=0.0015&stop_loss_atr=1.5"
-          )
-          with urllib.request.urlopen(url, timeout=1500) as response:
-              payload = json.load(response)
-          model = payload.get("model", {})
-          gate = model.get("model_gate", {})
-          trading = gate.get("observed_oof_trading", {})
-          diagnostics = gate.get("classification_diagnostics", {})
-          print(json.dumps({
-              "symbol": payload.get("symbol"),
-              "provider": payload.get("provider"),
-              "candles": payload.get("actual_candle_count"),
-              "selected_model": model.get("selected_model"),
-              "target_definition": model.get("target_definition"),
-              "selected_threshold": gate.get("selected_entry_confidence_threshold"),
-              "selected_stop_loss_atr": gate.get("selected_stop_loss_atr"),
-              "threshold_selection": {
-                  name: {
-                      "selected_threshold": selection.get("selected_threshold"),
-                      "selected_stop_loss_atr": selection.get("selected_stop_loss_atr"),
-                      "selected_metrics": selection.get("candidates", {}).get(
-                          f"{selection.get('selected_threshold')}|{selection.get('selected_stop_loss_atr')}", {}
-                      ),
-                  }
-                  for name, selection in gate.get("confidence_threshold_selection", {}).get("selected_by_model", {}).items()
-              },
-              "selected_regimes": gate.get("selected_regimes"),
-              "trades": trading.get("trades"),
-              "wins": trading.get("wins"),
-              "win_rate": trading.get("win_rate"),
-              "net_total_return": trading.get("net_total_return"),
-              "profit_factor": trading.get("profit_factor"),
-              "max_drawdown": trading.get("max_drawdown"),
-              "balanced_accuracy": diagnostics.get("balanced_accuracy"),
-              "log_loss": diagnostics.get("log_loss"),
-              "all_model_outer_folds": {
-                  name: {
-                      "balanced_accuracy": report.get("fold_metrics", [{} , {}, {}])[2].get("balanced_accuracy"),
-                      "log_loss": report.get("fold_metrics", [{} , {}, {}])[2].get("log_loss"),
-                      "trading": {
-                          key: report.get("fold_metrics", [{} , {}, {}])[2].get("oof_trading", {}).get(key)
-                          for key in ("trades", "wins", "win_rate", "net_total_return", "profit_factor", "max_drawdown")
+          base = os.environ["ARSLAN_RESEARCH_URL"]
+          results = []
+          for timeframe in ("15m", "1h"):
+              for horizon in (3, 6):
+                  query = urllib.parse.urlencode({
+                      "symbol": "ZECUSDT",
+                      "timeframe": timeframe,
+                      "days": 520,
+                      "horizon": horizon,
+                      "neutral_threshold": 0.0015,
+                      "stop_loss_atr": 1.5,
+                  })
+                  url = f"{base}/v1/analysis/model?{query}"
+                  with urllib.request.urlopen(url, timeout=2400) as response:
+                      payload = json.load(response)
+                  model = payload.get("model", {})
+                  gate = model.get("model_gate", {})
+                  trading = gate.get("observed_oof_trading", {})
+                  results.append({
+                      "timeframe": timeframe,
+                      "horizon": horizon,
+                      "provider": payload.get("provider"),
+                      "candles": payload.get("actual_candle_count"),
+                      "selected_model": model.get("selected_model"),
+                      "selected_threshold": gate.get("selected_entry_confidence_threshold"),
+                      "selected_stop_loss_atr": gate.get("selected_stop_loss_atr"),
+                      "trades": trading.get("trades"),
+                      "wins": trading.get("wins"),
+                      "win_rate": trading.get("win_rate"),
+                      "net_total_return": trading.get("net_total_return"),
+                      "profit_factor": trading.get("profit_factor"),
+                      "max_drawdown": trading.get("max_drawdown"),
+                      "balanced_accuracy": gate.get("classification_diagnostics", {}).get("balanced_accuracy"),
+                      "log_loss": gate.get("classification_diagnostics", {}).get("log_loss"),
+                      "folds_by_model": {
+                          name: [
+                              {
+                                  "fold": fold.get("fold"),
+                                  "balanced_accuracy": fold.get("balanced_accuracy"),
+                                  "log_loss": fold.get("log_loss"),
+                                  "trades": fold.get("oof_trading", {}).get("trades"),
+                                  "wins": fold.get("oof_trading", {}).get("wins"),
+                                  "win_rate": fold.get("oof_trading", {}).get("win_rate"),
+                                  "net_total_return": fold.get("oof_trading", {}).get("net_total_return"),
+                                  "profit_factor": fold.get("oof_trading", {}).get("profit_factor"),
+                                  "max_drawdown": fold.get("oof_trading", {}).get("max_drawdown"),
+                              }
+                              for fold in report.get("fold_metrics", [])
+                          ]
+                          for name, report in model.get("models", {}).items()
+                          if report.get("fold_metrics")
                       },
-                  }
-                  for name, report in model.get("models", {}).items()
-                  if report.get("fold_metrics")
-              },
-              "gate_passed": gate.get("passed"),
-          }, ensure_ascii=False, indent=2))
-          assert model.get("status") == "evaluated", model.get("status")
-          assert trading.get("trades") is not None, "Missing OOF trade metrics"
+                      "gate_passed": gate.get("passed"),
+                  })
+                  print(json.dumps(results[-1], ensure_ascii=False), flush=True)
+                  assert model.get("status") == "evaluated", model.get("status")
+                  assert trading.get("trades") is not None, "Missing OOF trade metrics"
+          print("ALL_EXPERIMENTS=" + json.dumps(results, ensure_ascii=False), flush=True)
           PY
