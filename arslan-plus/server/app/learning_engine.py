@@ -63,6 +63,7 @@ def record_training_run(
     report: dict[str, Any],
 ) -> dict[str, Any]:
     models = report.get("models") or {}
+    gate_diagnostics = (report.get("model_gate") or {}).get("classification_diagnostics") or {}
     valid = [m for m in models.values() if isinstance(m, dict) and isinstance(m.get("log_loss"), (int, float))]
     best = min(valid, key=lambda x: float(x["log_loss"])) if valid else {}
     row = {
@@ -75,8 +76,8 @@ def record_training_run(
         "selected_model": report.get("selected_model"),
         "decision": report.get("decision", "WAIT"),
         "confidence": report.get("confidence"),
-        "best_log_loss": best.get("log_loss"),
-        "best_balanced_accuracy": best.get("balanced_accuracy"),
+        "best_log_loss": gate_diagnostics.get("log_loss", best.get("log_loss")),
+        "best_balanced_accuracy": gate_diagnostics.get("balanced_accuracy", best.get("balanced_accuracy")),
         "model_artifact": report.get("model_artifact"),
         "model_gate": report.get("model_gate"),
         "model_evaluations": models,
@@ -124,7 +125,7 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
         "signal_outcomes": signal_learning_summary(),
         "training_policy": {
             "automatic_interval_seconds": 900,
-            "training_window_days": 30,
+            "training_window_days": 208,
             "minimum_confidence_for_signal": 0.55,
             "bold_confidence_strictly_above": 0.80,
             "validation": "expanding_window_purged_walk_forward",
