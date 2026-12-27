@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 from pathlib import Path
 import hashlib
+import re
 
 import joblib
 
@@ -434,10 +435,6 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "eligible_models_by_oof_trading": sorted(trading_candidates),
         "selection_method": "highest_positive_net_return_among_candidates_meeting_trading_gate",
         "passed": gate_passed,
-        "minimum_balanced_accuracy": 0.40,
-        "maximum_log_loss": 1.05,
-        "observed_balanced_accuracy": candidate_balanced_accuracy,
-        "observed_log_loss": candidate_log_loss,
         "reason": "passed_oof_net_trading_gate" if gate_passed else "rejected_below_oof_net_trading_gate",
         "live_approval": False,
     }
@@ -578,6 +575,7 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
     decision = direction.upper() if direction != "neutral" and confidence >= ENTRY_CONFIDENCE_THRESHOLD else "WAIT"
     return {
         "status": "loaded_validated_artifact",
+        "horizon_candles": int(re.search(r"_h(\d+)_", Path(artifact_path).name).group(1)) if re.search(r"_h(\d+)_", Path(artifact_path).name) else 3,
         "decision": decision,
         "predicted_class": direction,
         "confidence": confidence,
