@@ -26,6 +26,9 @@ FEATURE_NAMES = (
     "return_24", "return_48", "atr_pct_14", "ema20_slope_5", "ema50_slope_10",
     "distance_high_20", "distance_low_20", "volume_zscore_20",
     "upper_wick_pct", "lower_wick_pct", "realized_vol_48",
+    "sma20_gap", "sma50_gap", "bollinger_z20", "bollinger_width20",
+    "stoch_k14", "range_position50", "ema12_slope3", "ema26_slope6",
+    "volume_change3", "vwap_deviation20", "dm_balance14", "dm_strength14",
 )
 CLASS_NAMES = {-1: "down", 0: "neutral", 1: "up"}
 ENTRY_CONFIDENCE_THRESHOLD = 0.55
@@ -115,6 +118,42 @@ def _regime_vector(regime: str) -> list[float]:
     return [1.0 if regime == name else 0.0 for name in REGIME_NAMES]
 
 
+def _structure_features(close, high, low, volume, ema12_series, ema26_series, i):
+    close20 = close[i-19:i+1]
+    close50 = close[i-49:i+1]
+    mean20 = float(np.mean(close20))
+    std20 = float(np.std(close20))
+    mean50 = float(np.mean(close50))
+    high14, low14 = float(np.max(high[i-13:i+1])), float(np.min(low[i-13:i+1]))
+    high50, low50 = float(np.max(high[i-49:i+1])), float(np.min(low[i-49:i+1]))
+    typical = (high[i-19:i+1] + low[i-19:i+1] + close20) / 3.0
+    vol20 = volume[i-19:i+1]
+    vwap20 = float(np.sum(typical * vol20) / (np.sum(vol20) + 1e-12))
+    up = np.diff(high[i-14:i+1])
+    down = -np.diff(low[i-14:i+1])
+    plus_dm = np.where((up > down) & (up > 0), up, 0.0)
+    minus_dm = np.where((down > up) & (down > 0), down, 0.0)
+    tr14 = np.maximum(high[i-13:i+1] - low[i-13:i+1],
+                      np.maximum(np.abs(high[i-13:i+1] - close[i-14:i]),
+                                 np.abs(low[i-13:i+1] - close[i-14:i])))
+    dm_total = float(np.sum(plus_dm) + np.sum(minus_dm))
+    tr_total = float(np.sum(tr14))
+    return [
+        close[i] / mean20 - 1.0,
+        close[i] / mean50 - 1.0,
+        (close[i] - mean20) / (std20 + 1e-12),
+        4.0 * std20 / (mean20 + 1e-12),
+        (close[i] - low14) / (high14 - low14) if high14 > low14 else 0.5,
+        (close[i] - low50) / (high50 - low50) if high50 > low50 else 0.5,
+        float(ema12_series[i] / ema12_series[i-3] - 1.0),
+        float(ema26_series[i] / ema26_series[i-6] - 1.0),
+        float(volume[i] / (volume[i-3] + 1e-12) - 1.0),
+        float(close[i] / (vwap20 + 1e-12) - 1.0),
+        float((np.sum(plus_dm) - np.sum(minus_dm)) / (dm_total + 1e-12)),
+        float(dm_total / (tr_total + 1e-12)),
+    ]
+
+
 def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
     high = np.asarray([float(c["high"]) for c in candles], dtype=float)
@@ -161,6 +200,7 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
             float((high[i]-max(opn[i],close[i]))/close[i]),
             float((min(opn[i],close[i])-low[i])/close[i]),
             float(np.std(np.diff(np.log(close[i-48:i+1])))),
+            *_structure_features(close, high, low, volume, ema12_series, ema26_series, i),
         ])
         # Match the executable OOF trade: enter at the next candle open,
         # size barriers from ATR known at t, and inspect the next horizon candles.
@@ -520,7 +560,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     volume = np.asarray([float(c["volume"]) for c in candles], dtype=float)
     i = len(close)-1
     def ret(k): return close[i]/close[i-k]-1.0
-    e12, e26 = _ema_last(close[:i+1], 12), _ema_last(close[:i+1], 26)
+    ema12_series, ema26_series = _ema_series(close, 12), _ema_series(close, 26)
+    e12, e26 = ema12_series[i], ema26_series[i]
     e20, e50 = _ema_last(close[:i+1], 20), _ema_last(close[:i+1], 50)
     ch = np.diff(close[i-14:i+1]); g=np.maximum(ch,0).mean(); l=np.maximum(-ch,0).mean()
     rsi = 100.0 if l == 0 and g > 0 else (50.0 if l == 0 else 100.0-100.0/(1.0+g/l))
@@ -540,7 +581,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         float((volume[i]-vm)/(np.std(volume[i-19:i+1])+1e-12)),
         float((high[i]-max(opn[i],close[i]))/close[i]),
         float((min(opn[i],close[i])-low[i])/close[i]),
-        float(np.std(np.diff(np.log(close[i-48:i+1]))))]])
+        float(np.std(np.diff(np.log(close[i-48:i+1])))),
+        *_structure_features(close, high, low, volume, ema12_series, ema26_series, i)]])
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
@@ -624,7 +666,8 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
     def ret(k: int) -> float:
         return close[i] / close[i-k] - 1.0
 
-    e12, e26 = _ema_last(close[:i+1], 12), _ema_last(close[:i+1], 26)
+    ema12_series, ema26_series = _ema_series(close, 12), _ema_series(close, 26)
+    e12, e26 = ema12_series[i], ema26_series[i]
     e20, e50 = _ema_last(close[:i+1], 20), _ema_last(close[:i+1], 50)
     changes = np.diff(close[i-14:i+1])
     gains, losses = np.maximum(changes, 0).mean(), np.maximum(-changes, 0).mean()
@@ -649,6 +692,7 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
         float((high[i]-max(opn[i],close[i]))/close[i]),
         float((min(opn[i],close[i])-low[i])/close[i]),
         float(np.std(np.diff(np.log(close[i-48:i+1])))),
+        *_structure_features(close, high, low, volume, ema12_series, ema26_series, i),
     ]], dtype=float)
     # Persistent Railway volumes can contain candidates from an older feature schema.
     # Reject stale artifacts safely instead of failing the public signal endpoint.
