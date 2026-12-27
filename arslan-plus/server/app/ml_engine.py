@@ -335,8 +335,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     # horizon reaches the validation period are purged.
     n_samples = len(x)
     first_validation = int(n_samples * 0.55)
-    remaining = n_samples - first_validation
-    fold_edges = np.linspace(first_validation, n_samples, 4, dtype=int)
+    fold_edges = np.asarray([first_validation, int(n_samples * 0.70), n_samples], dtype=int)
     class_order = np.asarray([-1, 0, 1], dtype=int)
     reports = {}
     fitted = {}
@@ -348,8 +347,9 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         fold_regimes = []
         fold_indices = []
         details = []
+        fold_metrics = []
         try:
-            for fold_number in range(3):
+            for fold_number in range(2):
                 validation_start = int(fold_edges[fold_number])
                 validation_end = int(fold_edges[fold_number + 1])
                 if validation_end - validation_start < 20:
@@ -378,6 +378,18 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 fold_probabilities.append(aligned)
                 fold_regimes.extend(regimes[validation_start:validation_end])
                 fold_indices.extend(indices[validation_start:validation_end])
+                fold_predicted = class_order[np.argmax(aligned, axis=1)]
+                fold_metrics.append({
+                    "fold": fold_number + 1,
+                    "accuracy": float(accuracy_score(valid_y, fold_predicted)),
+                    "balanced_accuracy": float(balanced_accuracy_score(valid_y, fold_predicted)),
+                    "log_loss": float(log_loss(valid_y, aligned, labels=class_order)),
+                    "oof_trading": _oof_trade_metrics(
+                        candles, indices[validation_start:validation_end], aligned,
+                        horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
+                        cost_aware_threshold,
+                    ),
+                })
                 details.append({
                     "fold": fold_number + 1,
                     "train_samples": int(len(train_y)),
@@ -398,7 +410,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
                 "test_samples": int(len(observed_y)),
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
-                "validation_folds": 3,
+                "validation_folds": 2,
+                "fold_metrics": fold_metrics,
             }
             per_regime = {}
             regime_array = np.asarray(fold_regimes)
@@ -424,33 +437,23 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         return {
             "status": "all_models_failed",
             "models": reports,
-            "validation": {"method": "expanding_window_purged_walk_forward", "folds": 3},
+            "validation": {"method": "two_stage_expanding_walk_forward_with_untouched_final_holdout", "folds": 2},
             "decision": "WAIT",
         }
 
-    # Select on realized, cost-adjusted OOF trading outcomes, not classification loss alone.
-    # Require >=30 trades, >=51% net wins, positive return, PF >=1.20 and drawdown <=20%.
-    trading_candidates = {}
-    for model_name in fitted:
-        trade = reports[model_name].get("oof_trading", {})
-        pf = trade.get("profit_factor")
-        if (
-            int(trade.get("trades", 0)) >= 30
-            and float(trade.get("win_rate") or 0.0) >= 0.51
-            and float(trade.get("net_total_return", 0.0)) > 0.0
-            and isinstance(pf, (int, float)) and float(pf) >= 1.20
-            and float(trade.get("max_drawdown", -1.0)) >= -0.20
-            and float(reports[model_name].get("balanced_accuracy", 0.0)) >= 0.40
-            and float(reports[model_name].get("log_loss", 99.0)) <= 1.05
-        ):
-            trading_candidates[model_name] = float(trade["net_total_return"])
-    winner = max(trading_candidates, key=trading_candidates.get) if trading_candidates else min(fitted, key=lambda key: fitted[key])
+    # Model selection uses only fold 1. Fold 2 is a later, untouched outer
+    # holdout and is the sole source of approval metrics (no winner-on-test bias).
+    winner = min(
+        fitted,
+        key=lambda key: reports[key]["fold_metrics"][0]["log_loss"],
+    )
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
-    candidate_balanced_accuracy = float(winner_report["balanced_accuracy"])
-    candidate_log_loss = float(winner_report["log_loss"])
-    trading_report = winner_report.get("oof_trading", {})
+    outer_holdout = winner_report["fold_metrics"][1]
+    candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
+    candidate_log_loss = float(outer_holdout["log_loss"])
+    trading_report = outer_holdout["oof_trading"]
     pf = trading_report.get("profit_factor")
     gate_passed = (
         int(trading_report.get("trades", 0)) >= 30
@@ -461,6 +464,21 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         and candidate_balanced_accuracy >= 0.40
         and candidate_log_loss <= 1.05
     )
+    holdout_candidates = []
+    for model_name in fitted:
+        holdout = reports[model_name]["fold_metrics"][1]
+        trade = holdout["oof_trading"]
+        if (
+            int(trade.get("trades", 0)) >= 30
+            and float(trade.get("win_rate") or 0.0) >= 0.51
+            and float(trade.get("net_total_return", 0.0)) > 0.0
+            and isinstance(trade.get("profit_factor"), (int, float))
+            and float(trade["profit_factor"]) >= 1.20
+            and float(trade.get("max_drawdown", -1.0)) >= -0.20
+            and float(holdout["balanced_accuracy"]) >= 0.40
+            and float(holdout["log_loss"]) <= 1.05
+        ):
+            holdout_candidates.append(model_name)
     model_gate = {
         "passed": gate_passed,
         "minimum_oof_trades": 30,
@@ -471,11 +489,16 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "minimum_balanced_accuracy": 0.40,
         "maximum_log_loss": 1.05,
         "observed_oof_trading": trading_report,
-        "classification_diagnostics": {"balanced_accuracy": candidate_balanced_accuracy, "log_loss": candidate_log_loss},
-        "eligible_models_by_oof_trading": sorted(trading_candidates),
-        "selection_method": "highest_positive_net_return_among_candidates_meeting_trading_and_classification_gates",
+        "classification_diagnostics": {
+            "balanced_accuracy": candidate_balanced_accuracy,
+            "log_loss": candidate_log_loss,
+        },
+        "selection_method": "lowest_inner_fold_log_loss_then_untouched_later_outer_holdout",
+        "selection_fold": 1,
+        "approval_fold": 2,
+        "models_passing_outer_holdout_gates": sorted(holdout_candidates),
         "passed": gate_passed,
-        "reason": "passed_oof_trading_and_classification_gates" if gate_passed else "rejected_below_oof_trading_or_classification_gate",
+        "reason": "passed_untouched_outer_holdout_gates" if gate_passed else "rejected_below_untouched_outer_holdout_gates",
         "live_approval": False,
     }
     artifact = None
@@ -541,12 +564,14 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "expiry_fallback": "cost_adjusted_close_return",
         },
         "validation": {
-            "method": "expanding_window_purged_walk_forward",
-            "folds": 3,
+            "method": "two_stage_expanding_walk_forward_with_untouched_final_holdout",
+            "folds": 2,
+            "selection_fold": 1,
+            "approval_fold": 2,
             "fold_details": fold_details.get(winner, []),
-            "test_samples": int(winner_report["test_samples"]),
+            "test_samples": int(len(winner_report["fold_metrics"][1]["oof_trading"].get("trades", []))) if False else int(winner_report["fold_metrics"][1]["accuracy"] * 0 + len(fold_y[1])),
             "no_random_shuffle": True,
-            "model_selection": "trading_gate_then_lowest_log_loss_fallback",
+            "model_selection": "lowest_inner_fold_log_loss_then_untouched_outer_holdout",
         },
         "models": reports,
         "selected_model": winner,
