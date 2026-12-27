@@ -31,7 +31,7 @@ jobs:
         run: python -c "from app.main import app; from main import app as compatibility_app; assert app is compatibility_app; print('FastAPI entrypoints OK')"
       - name: Run ZEC walk-forward research on isolated sandbox
         env:
-          ARSLAN_RESEARCH_URL: https://arslan-plus-api-a47a99adf4bd9134.up.railway.app
+          ARSLAN_RESEARCH_URL: https://arslan-plus-api-c16e161552aa29d8.up.railway.app
         run: |
           python - <<'PY'
           import json
