@@ -28,7 +28,7 @@ class WeightedGradientBoostingClassifier:
     def fit(self, x, y):
         weights = compute_sample_weight("balanced", y)
         self.model_ = GradientBoostingClassifier(
-            n_estimators=100, learning_rate=0.03, max_depth=2,
+            n_estimators=40, learning_rate=0.03, max_depth=2,
             min_samples_leaf=30, subsample=0.8, max_features=0.8,
             random_state=44,
         )
@@ -530,7 +530,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             # thresholds that meet all trading gates before optimizing return.
             inner_max_index = int(indices[fold_edges[2] - 1])
             threshold_candidates = []
-            for candidate_threshold in (0.35, 0.375, 0.40, 0.45, 0.50, 0.525, 0.55, 0.575, 0.60, 0.625, 0.65, 0.675, 0.70, 0.75):
+            for candidate_threshold in (0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70):
                 candidate_trade = _oof_trade_metrics(
                     candles, fold_indices, observed_probabilities, horizon,
                     float(fee_bps_per_side), float(slippage_bps_per_side),
