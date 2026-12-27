@@ -95,8 +95,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "classes": sorted(int(v) for v in np.unique(y)), "decision": "WAIT"}
 
     split = int(len(x) * 0.8)
-    x_train, x_test = x[:split], x[split:]
-    y_train, y_test = y[:split], y[split:]
+    # Purge the label horizon between train and test so training labels cannot
+    # consume price observations that belong to the validation feature window.
+    test_start = min(split + horizon, len(x))
+    x_train, x_test = x[:split], x[test_start:]
+    y_train, y_test = y[:split], y[test_start:]
     present_train = np.unique(y_train)
     if len(present_train) < 2 or len(np.unique(y_test)) < 2:
         return {"status": "insufficient_temporal_class_diversity", "decision": "WAIT",
