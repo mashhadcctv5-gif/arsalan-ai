@@ -608,7 +608,6 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     winner_report = reports[winner]
     final_model.arslan_temperature_ = float(winner_report.get("temperature", 1.0))
     final_model.arslan_confidence_threshold_ = float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD))
-    final_model.arslan_confidence_threshold_ = float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD))
     inner_regime_stats = aggregate_inner_regimes(winner)
     selected_regimes = [
         name for name, stats in inner_regime_stats.items()
@@ -770,7 +769,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "regime_method": "causal_ema_momentum_and_rolling_volatility",
         "confidence": confidence,
         "confidence_percent": round(confidence * 100.0, 2),
-        "confidence_threshold": confidence_threshold,
+        "confidence_threshold": float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
         "confidence_tier": confidence_tier,
         "confidence_thresholds": {
             "entry_minimum": float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
@@ -859,6 +858,7 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
         "predicted_class": direction,
         "confidence": confidence,
         "confidence_percent": round(confidence * 100.0, 2),
+        "confidence_threshold": confidence_threshold,
         "confidence_tier": "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL"),
         "probabilities": probabilities,
         "market_regime": regime,
