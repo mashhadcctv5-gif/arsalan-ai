@@ -340,6 +340,7 @@ async def model_analysis(
     horizon: int = Query(3, ge=1, le=12),
     neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
     stop_loss_atr: float = Query(1.5, ge=0.5, le=3.0),
+    entry_confidence_threshold: float = Query(0.55, ge=0.40, le=0.90),
 ):
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
@@ -352,6 +353,7 @@ async def model_analysis(
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
         symbol=symbol, fee_bps_per_side=1.0, stop_loss_atr=stop_loss_atr,
+        entry_confidence_threshold=entry_confidence_threshold,
     )
     return {
         "symbol": symbol,
@@ -362,6 +364,9 @@ async def model_analysis(
         "requested_days": days,
         "effective_days": effective_days,
         "actual_candle_count": len(candles),
+        "evaluation_parameters": {"horizon": horizon, "neutral_threshold": neutral_threshold,
+                                  "stop_loss_atr": stop_loss_atr,
+                                  "entry_confidence_threshold": entry_confidence_threshold},
         "as_of": candles[-1]["timestamp"],
         "model": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
