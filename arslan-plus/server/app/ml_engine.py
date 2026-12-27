@@ -237,7 +237,7 @@ def _models():
 
 
 
-def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps):
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
     low = np.asarray([float(v["low"]) for v in candles])
@@ -265,7 +265,7 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps):
         entry = float(opn[entry_i])
         if atr <= 0 or entry <= 0:
             continue
-        dist = 1.5 * atr
+        dist = max(1.5 * atr, entry * float(barrier_threshold))
         tp = entry + side * dist
         sl = entry - side * dist
         end_i = min(entry_i + horizon - 1, len(close)-1)
@@ -390,7 +390,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
-            trading = _oof_trade_metrics(candles, fold_indices, observed_probabilities, horizon, float(fee_bps_per_side), float(slippage_bps_per_side))
+            trading = _oof_trade_metrics(candles, fold_indices, observed_probabilities, horizon, float(fee_bps_per_side), float(slippage_bps_per_side), cost_aware_threshold)
             reports[name] = {
                 "oof_trading": trading,
                 "accuracy": float(accuracy_score(observed_y, predicted)),
