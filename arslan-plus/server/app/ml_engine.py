@@ -231,6 +231,14 @@ def _models():
 
 
 
+def _temperature_scale(probabilities, temperature):
+    values = np.asarray(probabilities, dtype=float)
+    logits = np.log(np.clip(values, 1e-8, 1.0)) / float(temperature)
+    logits -= np.max(logits, axis=1, keepdims=True)
+    exp_values = np.exp(logits)
+    return exp_values / exp_values.sum(axis=1, keepdims=True)
+
+
 def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
@@ -394,6 +402,28 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     "validation_end_index": int(indices[validation_end - 1]),
                 })
 
+            # Fit a scalar temperature only on the earlier selection fold;
+            # apply it once to the later untouched approval fold.
+            temperature_grid = np.linspace(0.5, 3.0, 51)
+            calibration_temperature = min(
+                temperature_grid,
+                key=lambda temp: log_loss(
+                    fold_y[0], _temperature_scale(fold_probabilities[0], temp),
+                    labels=class_order,
+                ),
+            )
+            calibrated_holdout = _temperature_scale(fold_probabilities[1], calibration_temperature)
+            holdout_y = fold_y[1]
+            holdout_predicted = class_order[np.argmax(calibrated_holdout, axis=1)]
+            fold_metrics[1]["accuracy"] = float(accuracy_score(holdout_y, holdout_predicted))
+            fold_metrics[1]["balanced_accuracy"] = float(balanced_accuracy_score(holdout_y, holdout_predicted))
+            fold_metrics[1]["log_loss"] = float(log_loss(holdout_y, calibrated_holdout, labels=class_order))
+            fold_metrics[1]["oof_trading"] = _oof_trade_metrics(
+                candles, indices[fold_edges[1]:fold_edges[2]], calibrated_holdout,
+                horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
+                cost_aware_threshold,
+            )
+            fold_metrics[1]["calibration_temperature"] = float(calibration_temperature)
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
@@ -452,6 +482,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model.fit(x, y)
     winner_report = reports[winner]
     outer_holdout = winner_report["fold_metrics"][1]
+    winner_temperature = float(outer_holdout["calibration_temperature"])
+    final_model.temperature_ = winner_temperature
     candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
     candidate_log_loss = float(outer_holdout["log_loss"])
     trading_report = outer_holdout["oof_trading"]
@@ -497,6 +529,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "selection_method": "best_inner_fold_net_trading_return_then_untouched_later_outer_holdout",
         "selection_fold": 1,
         "approval_fold": 2,
+        "probability_calibration_temperature": winner_temperature,
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
         "passed": gate_passed,
         "reason": "passed_untouched_outer_holdout_gates" if gate_passed else "rejected_below_untouched_outer_holdout_gates",
@@ -539,7 +572,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         float((high[i]-max(opn[i],close[i]))/close[i]),
         float((min(opn[i],close[i])-low[i])/close[i]),
         float(np.std(np.diff(np.log(close[i-48:i+1]))))]])
-    proba = final_model.predict_proba(latest_row)[0]
+    proba = _temperature_scale(final_model.predict_proba(latest_row), winner_temperature)[0]
     model_classes = final_model.named_steps["model"].classes_
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
@@ -654,7 +687,10 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
     if fitted_features is not None and fitted_features != row.shape[1]:
         return {"status": "incompatible_artifact", "decision": "WAIT",
                 "expected_features": fitted_features, "current_features": int(row.shape[1])}
-    probabilities_array = model.predict_proba(row)[0]
+    probabilities_array = model.predict_proba(row)
+    if hasattr(model, "temperature_"):
+        probabilities_array = _temperature_scale(probabilities_array, float(model.temperature_))
+    probabilities_array = probabilities_array[0]
     classes = model.named_steps["model"].classes_
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c, p in zip(classes, probabilities_array)}
     direction = max(probabilities, key=probabilities.get)
