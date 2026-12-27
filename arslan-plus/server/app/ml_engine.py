@@ -8,12 +8,35 @@ import re
 import joblib
 
 import numpy as np
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier, VotingClassifier
+from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier, VotingClassifier, GradientBoostingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.utils.class_weight import compute_sample_weight
+
+
+class WeightedGradientBoostingClassifier:
+    """Gradient boosting with training-fold-only inverse-frequency sample weights."""
+
+    def __init__(self):
+        self.model_ = None
+        self.classes_ = None
+
+    def fit(self, x, y):
+        weights = compute_sample_weight("balanced", y)
+        self.model_ = GradientBoostingClassifier(
+            n_estimators=100, learning_rate=0.03, max_depth=2,
+            min_samples_leaf=30, subsample=0.8, max_features=0.8,
+            random_state=44,
+        )
+        self.model_.fit(x, y, sample_weight=weights)
+        self.classes_ = self.model_.classes_
+        return self
+
+    def predict_proba(self, x):
+        return self.model_.predict_proba(x)
 
 
 REGIME_NAMES = ("bull_trend", "bear_trend", "range", "high_volatility", "transition")
@@ -210,6 +233,10 @@ def _models():
             ("imputer", SimpleImputer(strategy="median")),
             ("model", ExtraTreesClassifier(n_estimators=20, max_depth=8, min_samples_leaf=5,
                                            class_weight="balanced", random_state=42, n_jobs=1)),
+        ]),
+        "weighted_gradient_boosting": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", WeightedGradientBoostingClassifier()),
         ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
