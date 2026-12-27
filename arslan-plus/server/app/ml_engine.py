@@ -382,6 +382,13 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
         (close[i]-low[i])/(high[i]-low[i]) if high[i] > low[i] else 0.5,
         ret(12), *_regime_vector(regime),
     ]], dtype=float)
+    # Persistent Railway volumes can contain candidates from an older feature schema.
+    # Reject stale artifacts safely instead of failing the public signal endpoint.
+    imputer = model.named_steps.get("imputer") if hasattr(model, "named_steps") else None
+    fitted_features = len(imputer.statistics_) if imputer is not None and hasattr(imputer, "statistics_") else None
+    if fitted_features is not None and fitted_features != row.shape[1]:
+        return {"status": "incompatible_artifact", "decision": "WAIT",
+                "expected_features": fitted_features, "current_features": int(row.shape[1])}
     probabilities_array = model.predict_proba(row)[0]
     classes = model.named_steps["model"].classes_
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c, p in zip(classes, probabilities_array)}
