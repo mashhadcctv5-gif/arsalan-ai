@@ -414,7 +414,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     confidence_candidates = (
         [float(entry_confidence_threshold)]
         if entry_confidence_threshold is not None
-        else [0.40, 0.42, 0.45, 0.48, 0.50, 0.52, 0.54, 0.56, 0.58, 0.60, 0.62, 0.65, 0.68, 0.70, 0.75]
+        else [0.45, 0.48, 0.52, 0.56, 0.60, 0.65]
     )
     if any(value < 0.40 or value > 0.90 for value in confidence_candidates):
         raise ValueError("entry confidence thresholds must be between 0.40 and 0.90")
@@ -560,7 +560,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     threshold_selection_reports = {}
     selected_thresholds = {}
     selected_stop_losses = {}
-    stop_loss_candidates = [0.75, 1.0, 1.25, 1.5, 2.0]
+    stop_loss_candidates = [1.0, 1.5, 2.0]
     for model_name in fitted:
         candidate_reports = {}
         for threshold in confidence_candidates:
