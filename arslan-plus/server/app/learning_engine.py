@@ -185,7 +185,7 @@ def settle_signal_predictions(symbol: str, timeframe: str,
                 if predicted in ("up", "down"):
                     direction = 1.0 if predicted == "up" else -1.0
                     slippage_bps = 3.0 if symbol == "BTCUSDT" else 5.0
-                    round_trip_cost = 2.0 * (1.0 + slippage_bps) / 10_000.0
+                    round_trip_cost = 2.0 * (5.0 + slippage_bps) / 10_000.0
                     trade_return_net = direction * realized - round_trip_cost
                     trade_win = int(trade_return_net > 0.0)
                 else:
