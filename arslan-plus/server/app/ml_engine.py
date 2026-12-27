@@ -439,6 +439,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     fitted = {}
     fold_details = {}
     fold_probability_cache = {}
+    platt_calibrator_cache = {}
 
     for name in _models():
         fold_y = []
@@ -557,12 +558,9 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             else:
                 calibrated_fold_probabilities = biased_fold_probabilities
 
-                        biased_fold_probabilities = [
-                _apply_class_bias(probabilities, class_bias) for probabilities in fold_probabilities
-            ]
             temperature = 1.0
             if len(biased_fold_probabilities) >= 2:
-                p2, y2 = biased_fold_probabilities[1], fold_y[1]
+                p2, y2 = calibrated_fold_probabilities[1], fold_y[1]
                 raw_loss = float(log_loss(y2, p2, labels=class_order))
                 raw_ba = float(balanced_accuracy_score(y2, class_order[np.argmax(p2, axis=1)]))
                 best_loss, best_temperature = raw_loss, 1.0
@@ -577,6 +575,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             adjusted_fold_probabilities = [
                 _apply_temperature(probabilities, temperature) for probabilities in calibrated_fold_probabilities
             ]
+            platt_calibrator_cache[name] = platt_calibrators
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(adjusted_fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
@@ -743,7 +742,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model.fit(x, y)
     winner_report = reports[winner]
     final_model.arslan_class_bias_ = list(winner_report.get("class_bias", [1.0, 1.0, 1.0]))
-    final_model.arslan_platt_calibrators_ = winner_report.get("platt_calibrators")
+    final_model.arslan_platt_calibrators_ = platt_calibrator_cache.get(winner)
     final_model.arslan_temperature_ = float(winner_report.get("temperature", 1.0))
     final_model.arslan_confidence_threshold_ = float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD))
     inner_regime_stats = aggregate_inner_regimes(winner)
@@ -818,7 +817,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
         "temperature": float(winner_report.get("temperature", 1.0)),
         "class_bias": list(winner_report.get("class_bias", [1.0, 1.0, 1.0])),
-        "platt_calibration_applied": bool(winner_report.get("platt_calibrators")),
+        "platt_calibration_applied": bool(winner_report.get("platt_calibration_applied")),
         "entry_confidence_threshold": float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
         "regime_filter_applied": bool(selected_regimes),
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
@@ -874,8 +873,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
     proba = _apply_class_bias(np.asarray([proba]), winner_report.get("class_bias", [1.0, 1.0, 1.0]))[0]
-    if winner_report.get("platt_calibrators"):
-        proba = _apply_platt_calibrators(np.asarray([proba]), winner_report["platt_calibrators"])[0]
+    if platt_calibrator_cache.get(winner):
+        proba = _apply_platt_calibrators(np.asarray([proba]), platt_calibrator_cache[winner])[0]
     proba = _apply_temperature(np.asarray([proba]), float(winner_report.get("temperature", 1.0)))[0]
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
