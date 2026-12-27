@@ -12,7 +12,6 @@ from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifie
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
-from sklearn.utils.class_weight import compute_sample_weight
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -213,12 +212,6 @@ def _models():
                                                       max_leaf_nodes=15, l2_regularization=1.0,
                                                       random_state=42)),
         ]),
-        "hist_gradient_boosting_balanced": Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("model", HistGradientBoostingClassifier(max_iter=180, learning_rate=0.045,
-                                                      max_leaf_nodes=15, l2_regularization=1.5,
-                                                      random_state=43)),
-        ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
             ("model", VotingClassifier(
@@ -237,7 +230,7 @@ def _models():
                         class_weight="balanced", random_state=43, n_jobs=1,
                     )),
                 ],
-                voting="soft", weights=[1, 2, 1], n_jobs=1,
+                voting="soft", weights=[1, 1, 1], n_jobs=1,
             )),
         ]),
     }
@@ -373,11 +366,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 if len(np.unique(train_y)) < 2:
                     raise ValueError("training window has fewer than two classes")
                 model = _models()[name]
-                if name == "hist_gradient_boosting_balanced":
-                    sample_weights = compute_sample_weight(class_weight="balanced", y=train_y)
-                    model.fit(train_x, train_y, model__sample_weight=sample_weights)
-                else:
-                    model.fit(train_x, train_y)
+                model.fit(train_x, train_y)
                 raw = model.predict_proba(valid_x)
                 trained_classes = model.named_steps["model"].classes_
                 # Align every fold to a fixed [-1, 0, +1] class order.
