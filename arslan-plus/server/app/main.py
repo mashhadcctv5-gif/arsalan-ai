@@ -351,7 +351,7 @@ async def model_analysis(
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days)
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
-        symbol=symbol, fee_bps_per_side=1.0, stop_loss_atr=stop_loss_atr,
+        symbol=symbol, fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr,
     )
     return {
         "symbol": symbol,
@@ -476,7 +476,7 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=0.002,
-        artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=1.0,
+        artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=5.0,
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
