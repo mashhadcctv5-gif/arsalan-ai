@@ -236,7 +236,7 @@ def _models():
 
 
 
-def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None):
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
     low = np.asarray([float(v["low"]) for v in candles])
@@ -261,6 +261,8 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         # Never score a trade whose full evaluation horizon is unavailable.
         if entry_i + horizon - 1 >= len(close) or idx < 14:
             continue
+        if max_index is not None and entry_i + horizon - 1 > int(max_index):
+            continue
         tr = np.maximum(high[idx-13:idx+1] - low[idx-13:idx+1],
             np.maximum(np.abs(high[idx-13:idx+1] - close[idx-14:idx]),
                        np.abs(low[idx-13:idx+1] - close[idx-14:idx])))
@@ -272,7 +274,7 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         stop_dist = max(float(stop_loss_atr) * atr, entry * float(barrier_threshold))
         tp = entry + side * target_dist
         sl = entry - side * stop_dist
-        end_i = min(entry_i + horizon - 1, len(close)-1)
+        end_i = entry_i + horizon - 1
         exit_i, exit_price, reason = end_i, float(close[end_i]), "time"
         for j in range(entry_i, end_i+1):
             take = high[j] >= tp if side > 0 else low[j] <= tp
@@ -301,6 +303,8 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         "win_rate": float(wins/len(rr)) if len(rr) else None,
         "net_total_return": float(np.prod(1.0+rr)-1.0) if len(rr) else 0.0,
         "profit_factor": float(gains.sum()/abs(losses.sum())) if len(losses) and len(gains) else None,
+        "gross_profit": float(gains.sum()),
+        "gross_loss": float(abs(losses.sum())),
         "max_drawdown": dd, "expectancy_per_trade": float(rr.mean()) if len(rr) else None,
         "trade_coverage": float(len(rr)/len(indices)) if indices else 0.0,
         "bold_over_80pct_candidates": int(bold),
@@ -317,6 +321,8 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
                           abs(np.asarray([v[0] for v in group if v[0] < 0]).sum()))
                     if any(v[0] < 0 for v in group) and any(v[0] > 0 for v in group) else None
                 ),
+                "gross_profit": float(sum(v[0] for v in group if v[0] > 0)),
+                "gross_loss": float(abs(sum(v[0] for v in group if v[0] < 0))),
             }
             for name in sorted(set(v[3] for v in results))
             for group in [[v for v in results if v[3] == name]]
@@ -354,8 +360,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     # strictly later than its training window, and training labels whose
     # horizon reaches the validation period are purged.
     n_samples = len(x)
-    first_validation = int(n_samples * 0.55)
-    fold_edges = np.asarray([first_validation, int(n_samples * 0.70), n_samples], dtype=int)
+    first_validation = int(n_samples * 0.40)
+    fold_edges = np.asarray([first_validation, int(n_samples * 0.55), int(n_samples * 0.70), n_samples], dtype=int)
     class_order = np.asarray([-1, 0, 1], dtype=int)
     reports = {}
     fitted = {}
@@ -370,7 +376,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         details = []
         fold_metrics = []
         try:
-            for fold_number in range(2):
+            for fold_number in range(3):
                 validation_start = int(fold_edges[fold_number])
                 validation_end = int(fold_edges[fold_number + 1])
                 if validation_end - validation_start < 20:
@@ -411,6 +417,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                         horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
                         cost_aware_threshold, stop_loss_atr,
                         regimes[validation_start:validation_end],
+                        max_index=int(indices[validation_end - 1]),
                     ),
                 })
                 details.append({
@@ -453,7 +460,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     per_regime[regime_name] = {"samples": int(mask.sum()), "status": "insufficient_samples"}
             reports[name]["per_regime"] = per_regime
             fold_details[name] = details
-            fold_probability_cache[name] = fold_probabilities[1]
+            fold_probability_cache[name] = fold_probabilities[2]
             fitted[name] = float(reports[name]["log_loss"])
         except Exception as exc:
             reports[name] = {
@@ -465,14 +472,56 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         return {
             "status": "all_models_failed",
             "models": reports,
-            "validation": {"method": "two_stage_expanding_walk_forward_with_untouched_final_holdout", "folds": 2},
+            "validation": {"method": "three_stage_expanding_walk_forward_with_two_inner_folds_and_untouched_final_holdout", "folds": 3},
             "decision": "WAIT",
         }
 
-    # Model selection uses only fold 1. Fold 2 is a later, untouched outer
-    # holdout and is the sole source of approval metrics (no winner-on-test bias).
+    # Folds 1-2 are inner selection data; fold 3 is the later untouched approval holdout.
+    def aggregate_inner_trading(model_name):
+        inner = [reports[model_name]["fold_metrics"][i]["oof_trading"] for i in (0, 1)]
+        trades = sum(int(v.get("trades", 0)) for v in inner)
+        wins = sum(int(v.get("wins", 0)) for v in inner)
+        gross_profit = sum(float(v.get("gross_profit", 0.0)) for v in inner)
+        gross_loss = sum(float(v.get("gross_loss", 0.0)) for v in inner)
+        net_return = float(np.prod([1.0 + float(v.get("net_total_return", 0.0)) for v in inner]) - 1.0)
+        return {
+            "trades": trades,
+            "wins": wins,
+            "win_rate": float(wins / trades) if trades else None,
+            "gross_profit": gross_profit,
+            "gross_loss": gross_loss,
+            "profit_factor": gross_profit / gross_loss if gross_loss > 0 else None,
+            "net_total_return": net_return,
+        }
+
+    def aggregate_inner_regimes(model_name):
+        inner_by_fold = [
+            reports[model_name]["fold_metrics"][i]["oof_trading"].get("by_regime", {})
+            for i in (0, 1)
+        ]
+        aggregate = {}
+        for regime_name in REGIME_NAMES:
+            parts = [fold.get(regime_name, {}) for fold in inner_by_fold]
+            trades = sum(int(part.get("trades", 0)) for part in parts)
+            if not trades:
+                continue
+            wins = sum(int(part.get("wins", 0)) for part in parts)
+            gross_profit = sum(float(part.get("gross_profit", 0.0)) for part in parts)
+            gross_loss = sum(float(part.get("gross_loss", 0.0)) for part in parts)
+            aggregate[regime_name] = {
+                "trades": trades,
+                "wins": wins,
+                "win_rate": float(wins / trades),
+                "net_total_return": float(np.prod([1.0 + float(part.get("net_total_return", 0.0)) for part in parts if part.get("trades", 0)]) - 1.0),
+                "profit_factor": gross_profit / gross_loss if gross_loss > 0 else None,
+                "gross_profit": gross_profit,
+                "gross_loss": gross_loss,
+            }
+        return aggregate
+
+    inner_scores = {name: aggregate_inner_trading(name) for name in fitted}
     def inner_trading_score(model_name):
-        trade = reports[model_name]["fold_metrics"][0]["oof_trading"]
+        trade = inner_scores[model_name]
         has_minimum_activity = int(trade.get("trades", 0)) >= 10
         return (
             1 if has_minimum_activity else 0,
@@ -484,8 +533,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
-    inner_trade = winner_report["fold_metrics"][0]["oof_trading"]
-    inner_regime_stats = inner_trade.get("by_regime", {})
+    inner_regime_stats = aggregate_inner_regimes(winner)
     selected_regimes = [
         name for name, stats in inner_regime_stats.items()
         if int(stats.get("trades", 0)) >= 10
@@ -495,16 +543,16 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         and float(stats["profit_factor"]) >= 1.20
     ]
     if selected_regimes:
-        holdout_start, holdout_end = int(fold_edges[1]), int(fold_edges[2])
-        # Recompute the approval fold using only regimes that passed the earlier selection fold.
-        winner_report["fold_metrics"][1]["oof_trading"] = _oof_trade_metrics(
+        holdout_start, holdout_end = int(fold_edges[2]), int(fold_edges[3])
+        winner_report["fold_metrics"][2]["oof_trading"] = _oof_trade_metrics(
             candles, indices[holdout_start:holdout_end],
             fold_probability_cache[winner],
             horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
             cost_aware_threshold, stop_loss_atr,
             regimes[holdout_start:holdout_end], selected_regimes,
+            max_index=int(indices[holdout_end - 1]),
         )
-    outer_holdout = winner_report["fold_metrics"][1]
+    outer_holdout = winner_report["fold_metrics"][2]
     candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
     candidate_log_loss = float(outer_holdout["log_loss"])
     trading_report = outer_holdout["oof_trading"]
@@ -520,7 +568,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     )
     holdout_candidates = []
     for model_name in fitted:
-        holdout = reports[model_name]["fold_metrics"][1]
+        holdout = reports[model_name]["fold_metrics"][2]
         trade = holdout["oof_trading"]
         if (
             int(trade.get("trades", 0)) >= 30
@@ -547,9 +595,9 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "balanced_accuracy": candidate_balanced_accuracy,
             "log_loss": candidate_log_loss,
         },
-        "selection_method": "best_inner_fold_net_trading_return_then_untouched_later_outer_holdout",
-        "selection_fold": 1,
-        "approval_fold": 2,
+        "selection_method": "best_aggregated_inner_folds_net_trading_return_then_untouched_outer_holdout",
+        "selection_folds": [1, 2],
+        "approval_fold": 3,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
         "regime_filter_applied": bool(selected_regimes),
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
@@ -624,13 +672,13 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         },
         "validation": {
             "method": "two_stage_expanding_walk_forward_with_untouched_final_holdout",
-            "folds": 2,
-            "selection_fold": 1,
-            "approval_fold": 2,
+            "folds": 3,
+            "selection_folds": [1, 2],
+            "approval_fold": 3,
             "fold_details": fold_details.get(winner, []),
-            "test_samples": int(winner_report["fold_metrics"][1]["test_samples"]),
+            "test_samples": int(winner_report["fold_metrics"][2]["test_samples"]),
             "no_random_shuffle": True,
-            "model_selection": "best_inner_fold_net_trading_return_then_untouched_outer_holdout",
+            "model_selection": "best_aggregated_inner_folds_net_trading_return_then_untouched_outer_holdout",
         },
         "models": reports,
         "selected_model": winner,
