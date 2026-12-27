@@ -221,11 +221,11 @@ def _models():
                         ("model", LogisticRegression(max_iter=1200, class_weight=None, C=0.3)),
                     ])),
                     ("forest", RandomForestClassifier(
-                        n_estimators=30, max_depth=7, min_samples_leaf=6,
+                        n_estimators=15, max_depth=7, min_samples_leaf=6,
                         class_weight="balanced_subsample", random_state=51, n_jobs=1,
                     )),
                     ("extra", ExtraTreesClassifier(
-                        n_estimators=30, max_depth=8, min_samples_leaf=6,
+                        n_estimators=15, max_depth=8, min_samples_leaf=6,
                         class_weight="balanced", random_state=51, n_jobs=1,
                     )),
                 ],
