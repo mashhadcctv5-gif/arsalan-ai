@@ -340,6 +340,7 @@ async def model_analysis(
     horizon: int = Query(3, ge=1, le=12),
     neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
     stop_loss_atr: float = Query(1.5, ge=0.5, le=3.0),
+    target_atr: float = Query(1.5, ge=0.5, le=3.0),
 ):
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
@@ -351,7 +352,7 @@ async def model_analysis(
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days)
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
-        symbol=symbol, fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr,
+        symbol=symbol, fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr, target_atr=target_atr,
     )
     return {
         "symbol": symbol,
