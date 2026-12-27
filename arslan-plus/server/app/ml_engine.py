@@ -12,6 +12,7 @@ from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifie
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
+from sklearn.utils.class_weight import compute_sample_weight
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -212,6 +213,12 @@ def _models():
                                                       max_leaf_nodes=15, l2_regularization=1.0,
                                                       random_state=42)),
         ]),
+        "hist_gradient_boosting_balanced": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", HistGradientBoostingClassifier(max_iter=100, learning_rate=0.05,
+                                                      max_leaf_nodes=15, l2_regularization=1.5,
+                                                      random_state=43)),
+        ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
             ("model", VotingClassifier(
@@ -366,7 +373,10 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 if len(np.unique(train_y)) < 2:
                     raise ValueError("training window has fewer than two classes")
                 model = _models()[name]
-                model.fit(train_x, train_y)
+                if name == "hist_gradient_boosting_balanced":
+                    model.fit(train_x, train_y, model__sample_weight=compute_sample_weight("balanced", y=train_y))
+                else:
+                    model.fit(train_x, train_y)
                 raw = model.predict_proba(valid_x)
                 trained_classes = model.named_steps["model"].classes_
                 # Align every fold to a fixed [-1, 0, +1] class order.
@@ -446,7 +456,10 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             trading_candidates[model_name] = float(trade["net_total_return"])
     winner = max(trading_candidates, key=trading_candidates.get) if trading_candidates else min(fitted, key=lambda key: fitted[key])
     final_model = _models()[winner]
-    final_model.fit(x, y)
+    if winner == "hist_gradient_boosting_balanced":
+        final_model.fit(x, y, model__sample_weight=compute_sample_weight("balanced", y=y))
+    else:
+        final_model.fit(x, y)
     winner_report = reports[winner]
     candidate_balanced_accuracy = float(winner_report["balanced_accuracy"])
     candidate_log_loss = float(winner_report["log_loss"])
