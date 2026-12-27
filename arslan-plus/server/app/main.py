@@ -542,7 +542,13 @@ async def start_learning_loop():
     # Persistent background training requires durable storage for candidate artifacts.
     # Ephemeral Railway sandboxes have no mounted volume, so keep them available for
     # isolated on-demand research instead of training every configured asset at startup.
-    if not os.getenv("RAILWAY_VOLUME_ID") or not os.getenv("RAILWAY_VOLUME_MOUNT_PATH"):
+    volume_path = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    has_persistent_volume = bool(
+        os.getenv("RAILWAY_VOLUME_ID")
+        and volume_path
+        and os.path.ismount(volume_path)
+    )
+    if not has_persistent_volume:
         _learning_runtime["enabled"] = False
         _learning_runtime["state"] = "disabled_ephemeral_without_persistent_volume"
         return
