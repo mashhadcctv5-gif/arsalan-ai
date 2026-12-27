@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Query
 from .ml_engine import train_walk_forward
 from .indicator_engine import calculate_indicators
 from .learning_engine import record_training_run, learning_status
+from .backtest_engine import compare_strategies
 
 app = FastAPI(
     title="ARSLAN PLUS Intelligence API",
@@ -23,6 +24,7 @@ BINANCE_URL = "https://api.binance.com/api/v3/klines"
 NOBITEX_URL = "https://apiv2.nobitex.ir/market/udf/history"
 TIMEFRAMES = {"5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1w"}
 NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D"}
+INTERVAL_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000, "1w": 604_800_000}
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{5,20}$")
 
 
@@ -59,6 +61,40 @@ async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any
         payload = response.json()
     rows = [{"timestamp": int(x[0]), "open": x[1], "high": x[2], "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
     return _validate_candles(rows)
+
+
+async def _binance_history(symbol: str, timeframe: str, days: int) -> list[dict[str, Any]]:
+    interval_ms = INTERVAL_MS[timeframe]
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    # Exclude the currently forming candle to avoid look-ahead from incomplete OHLCV.
+    end_ms = (now_ms // interval_ms) * interval_ms - 1
+    start_ms = end_ms - days * 86_400_000
+    expected = days * 86_400_000 // interval_ms
+    if expected > 20_000:
+        raise HTTPException(status_code=400, detail=f"Requested window is too large ({expected} candles); maximum is 20000.")
+    rows: list[dict[str, Any]] = []
+    cursor = start_ms
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for _ in range(21):
+            response = await client.get(
+                BINANCE_URL,
+                params={"symbol": symbol, "interval": TIMEFRAMES[timeframe],
+                        "startTime": cursor, "endTime": end_ms, "limit": 1000},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not payload:
+                break
+            page = [{"timestamp": int(x[0]), "open": x[1], "high": x[2],
+                     "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
+            rows.extend(page)
+            next_cursor = int(payload[-1][0]) + interval_ms
+            if next_cursor <= cursor or next_cursor > end_ms or len(payload) < 1000:
+                break
+            cursor = next_cursor
+    # De-duplicate page boundaries and enforce chronological OHLCV integrity.
+    unique = {int(row["timestamp"]): row for row in rows}
+    return _validate_candles([unique[t] for t in sorted(unique)])
 
 
 async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
@@ -278,6 +314,47 @@ async def model_analysis(
         "primary_error": primary_error,
         "as_of": candles[-1]["timestamp"],
         "model": result,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+
+
+@app.get("/v1/backtest/compare")
+async def historical_backtest(
+    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
+    timeframe: str = Query("15m"),
+    days: int = Query(90, ge=7, le=180),
+    fee_bps: float = Query(10.0, ge=0.0, le=100.0),
+    slippage_bps: float = Query(5.0, ge=0.0, le=100.0),
+):
+    symbol = symbol.upper()
+    if not SYMBOL_RE.fullmatch(symbol):
+        raise HTTPException(status_code=400, detail="Invalid symbol format")
+    if timeframe not in TIMEFRAMES:
+        raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
+    primary_error = None
+    try:
+        candles = await _binance_history(symbol, timeframe, days)
+        provider = "binance"
+    except HTTPException:
+        raise
+    except Exception as exc:
+        primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+        try:
+            candles = await _nobitex(symbol, timeframe, min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000))
+            provider = "nobitex"
+        except Exception as fallback_exc:
+            raise HTTPException(status_code=502, detail={
+                "message": "Historical backtest data unavailable from both providers.",
+                "binance_error": primary_error,
+                "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
+            }) from fallback_exc
+    result = await asyncio.to_thread(compare_strategies, candles, timeframe, fee_bps, slippage_bps)
+    return {
+        "symbol": symbol, "provider": provider, "fallback_used": provider == "nobitex",
+        "primary_error": primary_error, "requested_days": days,
+        "actual_candle_count": len(candles), "backtest": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
