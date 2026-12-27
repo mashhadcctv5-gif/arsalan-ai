@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
+from itertools import product
 import hashlib
 import re
 
@@ -338,6 +339,12 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
     }
 
 
+def _apply_class_bias(probabilities: np.ndarray, bias: list[float] | tuple[float, ...]) -> np.ndarray:
+    adjusted = np.asarray(probabilities, dtype=float) * np.asarray(bias, dtype=float)[None, :]
+    adjusted = np.clip(adjusted, 1e-12, None)
+    return adjusted / adjusted.sum(axis=1, keepdims=True)
+
+
 def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        neutral_threshold: float = 0.002,
                        artifact_path: str | None = None,
@@ -437,9 +444,73 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     "validation_end_index": int(indices[validation_end - 1]),
                 })
 
+            # Calibrate class priors only on inner folds: rank candidate class biases
+            # on fold 1, select on fold 2, and keep fold 3 untouched for approval.
+            class_bias = [1.0, 1.0, 1.0]
+            if len(fold_probabilities) >= 2:
+                p1, p2 = fold_probabilities[0], fold_probabilities[1]
+                y1, y2 = fold_y[0], fold_y[1]
+                candidates = []
+                for bias_tuple in product((0.65, 0.8, 0.95, 1.0, 1.05, 1.2, 1.4), repeat=3):
+                    adjusted1 = _apply_class_bias(p1, bias_tuple)
+                    pred1 = class_order[np.argmax(adjusted1, axis=1)]
+                    ba1 = float(balanced_accuracy_score(y1, pred1))
+                    ll1 = float(log_loss(y1, adjusted1, labels=class_order))
+                    candidates.append((ba1, -ll1, bias_tuple))
+                candidates.sort(reverse=True)
+                best_score = None
+                best_bias = class_bias
+                fold2_start, fold2_end = int(fold_edges[1]), int(fold_edges[2])
+                fold2_indices = indices[fold2_start:fold2_end]
+                fold2_regimes = regimes[fold2_start:fold2_end]
+                fold2_max_index = int(indices[fold2_end - 1])
+                for _, _, bias_tuple in candidates[:20]:
+                    adjusted2 = _apply_class_bias(p2, bias_tuple)
+                    pred2 = class_order[np.argmax(adjusted2, axis=1)]
+                    ba2 = float(balanced_accuracy_score(y2, pred2))
+                    ll2 = float(log_loss(y2, adjusted2, labels=class_order))
+                    trade2 = _oof_trade_metrics(
+                        candles, fold2_indices, adjusted2, horizon,
+                        float(fee_bps_per_side), float(slippage_bps_per_side),
+                        cost_aware_threshold, stop_loss_atr, fold2_regimes,
+                        max_index=fold2_max_index,
+                    )
+                    if int(trade2.get("trades", 0)) < 10:
+                        continue
+                    score = (
+                        ba2, -ll2,
+                        float(trade2.get("net_total_return", 0.0)),
+                        float(trade2.get("profit_factor") or 0.0),
+                    )
+                    if best_score is None or score > best_score:
+                        best_score, best_bias = score, list(bias_tuple)
+                raw2 = class_order[np.argmax(p2, axis=1)]
+                raw_ba2 = float(balanced_accuracy_score(y2, raw2))
+                raw_ll2 = float(log_loss(y2, p2, labels=class_order))
+                if (best_score is not None and best_score[0] >= raw_ba2 + 0.005
+                        and -best_score[1] <= raw_ll2 + 0.03):
+                    class_bias = best_bias
+
+            adjusted_fold_probabilities = [
+                _apply_class_bias(probabilities, class_bias) for probabilities in fold_probabilities
+            ]
             observed_y = np.concatenate(fold_y)
-            observed_probabilities = np.vstack(fold_probabilities)
+            observed_probabilities = np.vstack(adjusted_fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
+            for fold_number, adjusted in enumerate(adjusted_fold_probabilities):
+                start, end = int(fold_edges[fold_number]), int(fold_edges[fold_number + 1])
+                fold_predicted = class_order[np.argmax(adjusted, axis=1)]
+                fold_metrics[fold_number].update({
+                    "accuracy": float(accuracy_score(fold_y[fold_number], fold_predicted)),
+                    "balanced_accuracy": float(balanced_accuracy_score(fold_y[fold_number], fold_predicted)),
+                    "log_loss": float(log_loss(fold_y[fold_number], adjusted, labels=class_order)),
+                    "oof_trading": _oof_trade_metrics(
+                        candles, indices[start:end], adjusted, horizon,
+                        float(fee_bps_per_side), float(slippage_bps_per_side),
+                        cost_aware_threshold, stop_loss_atr, regimes[start:end],
+                        max_index=int(indices[end - 1]),
+                    ),
+                })
             # Inner-fold model selection must never score trades that resolve
             # in the untouched outer approval fold.
             inner_max_index = int(indices[fold_edges[2] - 1])
@@ -454,6 +525,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "accuracy": float(accuracy_score(observed_y, predicted)),
                 "balanced_accuracy": float(balanced_accuracy_score(observed_y, predicted)),
                 "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
+                "class_bias": class_bias,
                 "test_samples": int(len(observed_y)),
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
                 "validation_folds": 3,
@@ -472,7 +544,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     per_regime[regime_name] = {"samples": int(mask.sum()), "status": "insufficient_samples"}
             reports[name]["per_regime"] = per_regime
             fold_details[name] = details
-            fold_probability_cache[name] = fold_probabilities[2]
+            fold_probability_cache[name] = adjusted_fold_probabilities[2]
             fitted[name] = float(reports[name]["log_loss"])
         except Exception as exc:
             reports[name] = {
@@ -545,6 +617,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model = _models()[winner]
     final_model.fit(x, y)
     winner_report = reports[winner]
+    final_model.arslan_class_bias_ = list(winner_report.get("class_bias", [1.0, 1.0, 1.0]))
     inner_regime_stats = aggregate_inner_regimes(winner)
     selected_regimes = [
         name for name, stats in inner_regime_stats.items()
@@ -611,6 +684,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "selection_folds": [1, 2],
         "approval_fold": 3,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
+        "class_bias": list(winner_report.get("class_bias", [1.0, 1.0, 1.0])),
         "regime_filter_applied": bool(selected_regimes),
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
         "passed": gate_passed,
@@ -657,6 +731,9 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
 ]])
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
+    class_bias = np.asarray(winner_report.get("class_bias", [1.0, 1.0, 1.0]), dtype=float)
+    proba = proba * np.asarray([class_bias[int(np.where(class_order == int(c))[0][0])] for c in model_classes])
+    proba = proba / proba.sum()
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
@@ -775,6 +852,11 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
                 "expected_features": fitted_features, "current_features": int(row.shape[1])}
     probabilities_array = model.predict_proba(row)[0]
     classes = model.named_steps["model"].classes_
+    class_bias = np.asarray(getattr(model, "arslan_class_bias_", [1.0, 1.0, 1.0]), dtype=float)
+    probabilities_array = probabilities_array * np.asarray([
+        class_bias[int(np.where(np.asarray([-1, 0, 1]) == int(c))[0][0])] for c in classes
+    ])
+    probabilities_array = probabilities_array / probabilities_array.sum()
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c, p in zip(classes, probabilities_array)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
