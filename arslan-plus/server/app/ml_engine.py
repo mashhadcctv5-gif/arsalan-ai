@@ -8,11 +8,11 @@ import re
 import joblib
 
 import numpy as np
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, RandomForestClassifier, VotingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
-from sklearn.utils.class_weight import compute_sample_weight
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -189,6 +189,40 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
     return np.asarray(rows, dtype=float), np.asarray(labels, dtype=int), indices, regimes
 
 
+class TwoStageDirectionalClassifier(BaseEstimator, ClassifierMixin):
+    """Estimate neutral-vs-directional probability, then conditional up/down probability."""
+    def __init__(self, n_estimators: int = 70, random_state: int = 47):
+        self.n_estimators = n_estimators
+        self.random_state = random_state
+
+    def fit(self, X, y):
+        y = np.asarray(y, dtype=int)
+        directional = y != 0
+        self.gate_ = RandomForestClassifier(
+            n_estimators=self.n_estimators, max_depth=7, min_samples_leaf=7,
+            class_weight="balanced_subsample", random_state=self.random_state, n_jobs=1,
+        )
+        self.direction_ = ExtraTreesClassifier(
+            n_estimators=self.n_estimators, max_depth=7, min_samples_leaf=6,
+            class_weight="balanced", random_state=self.random_state + 1, n_jobs=1,
+        )
+        self.gate_.fit(X, directional.astype(int))
+        if len(np.unique(y[directional])) < 2:
+            raise ValueError("two-stage direction training requires both up and down outcomes")
+        self.direction_.fit(X[directional], (y[directional] > 0).astype(int))
+        self.classes_ = np.asarray([-1, 0, 1], dtype=int)
+        self.n_features_in_ = np.asarray(X).shape[1]
+        return self
+
+    def predict_proba(self, X):
+        p_directional = self.gate_.predict_proba(X)[:, list(self.gate_.classes_).index(1)]
+        p_up_conditional = self.direction_.predict_proba(X)[:, list(self.direction_.classes_).index(1)]
+        p_up = p_directional * p_up_conditional
+        p_down = p_directional * (1.0 - p_up_conditional)
+        p_neutral = 1.0 - p_directional
+        return np.column_stack((p_down, p_neutral, p_up))
+
+
 def _models():
     return {
         "logistic_regression": Pipeline([
@@ -213,11 +247,9 @@ def _models():
                                                       max_leaf_nodes=15, l2_regularization=1.0,
                                                       random_state=42)),
         ]),
-        "hist_gradient_boosting_balanced": Pipeline([
+        "two_stage_directional": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("model", HistGradientBoostingClassifier(max_iter=100, learning_rate=0.05,
-                                                      max_leaf_nodes=15, l2_regularization=1.5,
-                                                      random_state=43)),
+            ("model", TwoStageDirectionalClassifier(n_estimators=70, random_state=47)),
         ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
@@ -373,10 +405,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 if len(np.unique(train_y)) < 2:
                     raise ValueError("training window has fewer than two classes")
                 model = _models()[name]
-                if name == "hist_gradient_boosting_balanced":
-                    model.fit(train_x, train_y, model__sample_weight=compute_sample_weight("balanced", y=train_y))
-                else:
-                    model.fit(train_x, train_y)
+                model.fit(train_x, train_y)
                 raw = model.predict_proba(valid_x)
                 trained_classes = model.named_steps["model"].classes_
                 # Align every fold to a fixed [-1, 0, +1] class order.
@@ -456,10 +485,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             trading_candidates[model_name] = float(trade["net_total_return"])
     winner = max(trading_candidates, key=trading_candidates.get) if trading_candidates else min(fitted, key=lambda key: fitted[key])
     final_model = _models()[winner]
-    if winner == "hist_gradient_boosting_balanced":
-        final_model.fit(x, y, model__sample_weight=compute_sample_weight("balanced", y=y))
-    else:
-        final_model.fit(x, y)
+    final_model.fit(x, y)
     winner_report = reports[winner]
     candidate_balanced_accuracy = float(winner_report["balanced_accuracy"])
     candidate_log_loss = float(winner_report["log_loss"])
