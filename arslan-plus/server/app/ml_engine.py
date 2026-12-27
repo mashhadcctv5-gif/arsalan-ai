@@ -305,7 +305,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
-    decision = direction.upper() if confidence >= ENTRY_CONFIDENCE_THRESHOLD and direction != "neutral" else "WAIT"
+    decision = direction.upper() if gate_passed and confidence >= ENTRY_CONFIDENCE_THRESHOLD and direction != "neutral" else "WAIT"
     confidence_tier = (
         "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD
         else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL")
