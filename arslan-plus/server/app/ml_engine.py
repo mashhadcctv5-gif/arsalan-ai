@@ -236,7 +236,7 @@ def _models():
 
 
 
-def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None):
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None, entry_confidence_threshold=ENTRY_CONFIDENCE_THRESHOLD):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
     low = np.asarray([float(v["low"]) for v in candles])
@@ -253,7 +253,7 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         side = -1 if k == 0 else (0 if k == 1 else 1)
         if side and conf > BOLD_CONFIDENCE_THRESHOLD:
             bold += 1
-        if not side or conf < ENTRY_CONFIDENCE_THRESHOLD or idx <= next_free:
+        if not side or conf < float(entry_confidence_threshold) or idx <= next_free:
             continue
         if allowed is not None and regime not in allowed:
             continue
@@ -337,7 +337,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        fee_bps_per_side: float = 1.0,
                        slippage_bps_per_side: float | None = None,
                        cost_buffer_bps: float = 2.0,
-                        stop_loss_atr: float = 1.5) -> dict[str, Any]:
+                        stop_loss_atr: float = 1.5,
+                       entry_confidence_threshold: float = ENTRY_CONFIDENCE_THRESHOLD) -> dict[str, Any]:
     if len(candles) < 220:
         return {"status": "insufficient_history", "required_candles": 220,
                 "received_candles": len(candles), "decision": "WAIT"}
@@ -418,6 +419,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                         cost_aware_threshold, stop_loss_atr,
                         regimes[validation_start:validation_end],
                         max_index=int(indices[validation_end - 1]),
+                        entry_confidence_threshold=entry_confidence_threshold,
                     ),
                 })
                 details.append({
@@ -436,6 +438,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 candles, fold_indices, observed_probabilities, horizon,
                 float(fee_bps_per_side), float(slippage_bps_per_side),
                 cost_aware_threshold, stop_loss_atr, fold_regimes,
+                entry_confidence_threshold=entry_confidence_threshold,
             )
             reports[name] = {
                 "oof_trading": trading,
@@ -551,6 +554,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             cost_aware_threshold, stop_loss_atr,
             regimes[holdout_start:holdout_end], selected_regimes,
             max_index=int(indices[holdout_end - 1]),
+            entry_confidence_threshold=entry_confidence_threshold,
         )
     outer_holdout = winner_report["fold_metrics"][2]
     candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
@@ -649,7 +653,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
     regime_eligible = not selected_regimes or latest_regime in selected_regimes
-    decision = direction.upper() if gate_passed and regime_eligible and confidence >= ENTRY_CONFIDENCE_THRESHOLD and direction != "neutral" else "WAIT"
+    decision = direction.upper() if gate_passed and regime_eligible and confidence >= float(entry_confidence_threshold) and direction != "neutral" else "WAIT"
     confidence_tier = (
         "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD
         else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL")
@@ -692,7 +696,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "confidence_percent": round(confidence * 100.0, 2),
         "confidence_tier": confidence_tier,
         "confidence_thresholds": {
-            "entry_minimum": ENTRY_CONFIDENCE_THRESHOLD,
+            "entry_minimum": float(entry_confidence_threshold),
             "bold_strictly_above": BOLD_CONFIDENCE_THRESHOLD,
         },
         "decision": decision,
