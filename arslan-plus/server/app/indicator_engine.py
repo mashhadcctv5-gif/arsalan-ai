@@ -88,6 +88,11 @@ def calculate_indicators(candles: list[dict[str, Any]]) -> dict[str, Any]:
     donchian_high = float(np.max(h[-donchian_period-1:-1]))
     donchian_low = float(np.min(l[-donchian_period-1:-1]))
     keltner_mid = float(ema[20][-1]) if np.isfinite(ema[20][-1]) else None
+    macd_valid = ema[12][25:] - ema[26][25:]
+    macd_signal_series = _ema(macd_valid, 9)
+    macd_line_value = float(macd_valid[-1]) if len(macd_valid) else None
+    macd_signal_value = float(macd_signal_series[-1]) if len(macd_signal_series) and np.isfinite(macd_signal_series[-1]) else None
+    macd_histogram_value = (macd_line_value - macd_signal_value) if macd_line_value is not None and macd_signal_value is not None else None
     atr = atr14
     close = float(c[-1])
     trend = "range_or_transition"
@@ -108,8 +113,9 @@ def calculate_indicators(candles: list[dict[str, Any]]) -> dict[str, Any]:
         "atr_14": atr,
         "atr_percent": (100.0 * atr / close) if atr is not None and close else None,
         "macd": {
-            "line": float((_ema(c, 12) - _ema(c, 26))[-1]) if np.isfinite(_ema(c, 26)[-1]) else None,
-            "signal": None,
+            "line": macd_line_value,
+            "signal": macd_signal_value,
+            "histogram": macd_histogram_value,
         },
         "bollinger_20": {"middle": bb_mid, "upper": bb_mid + 2 * bb_std, "lower": bb_mid - 2 * bb_std,
                          "bandwidth_percent": 100 * 4 * bb_std / bb_mid if bb_mid else None},
