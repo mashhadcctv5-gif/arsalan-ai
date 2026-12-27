@@ -530,7 +530,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             # thresholds that meet all trading gates before optimizing return.
             inner_max_index = int(indices[fold_edges[2] - 1])
             threshold_candidates = []
-            for candidate_threshold in (0.40, 0.45, 0.50, 0.525, 0.55, 0.575, 0.60, 0.625, 0.65, 0.675, 0.70, 0.75):
+            for candidate_threshold in (0.35, 0.375, 0.40, 0.45, 0.50, 0.525, 0.55, 0.575, 0.60, 0.625, 0.65, 0.675, 0.70, 0.75):
                 candidate_trade = _oof_trade_metrics(
                     candles, fold_indices, observed_probabilities, horizon,
                     float(fee_bps_per_side), float(slippage_bps_per_side),
@@ -546,11 +546,19 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     and isinstance(pf, (int, float)) and float(pf) >= 1.20
                     and float(candidate_trade.get("max_drawdown", -1.0)) >= -0.20
                 )
+                win_rate = float(candidate_trade.get("win_rate") or 0.0)
+                net_return = float(candidate_trade.get("net_total_return", 0.0))
+                drawdown = float(candidate_trade.get("max_drawdown", -1.0))
                 score = (
+                    int(trades >= 30),
+                    int(win_rate >= 0.51),
+                    int(net_return > 0.0),
+                    int(isinstance(pf, (int, float)) and float(pf) >= 1.20),
+                    int(drawdown >= -0.20),
                     1 if passed_inner else 0,
-                    float(candidate_trade.get("net_total_return", 0.0)),
+                    net_return,
                     float(pf or 0.0),
-                    float(candidate_trade.get("win_rate") or 0.0),
+                    win_rate,
                     trades,
                 )
                 threshold_candidates.append((score, float(candidate_threshold)))
