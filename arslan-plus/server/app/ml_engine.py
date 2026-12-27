@@ -151,7 +151,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
 
     normalized_symbol = str(symbol).upper()
     if slippage_bps_per_side is None:
-        slippage_bps_per_side = 5.0 if normalized_symbol in {"SOLUSDT", "DOGEUSDT"} else 3.0
+        # BTC: 0.03% per side; DOGE, ZEC, and PEPE: 0.05% per side.
+        slippage_bps_per_side = 3.0 if normalized_symbol == "BTCUSDT" else 5.0
     round_trip_cost_bps = 2.0 * (float(fee_bps_per_side) + float(slippage_bps_per_side))
     cost_aware_threshold = max(
         float(neutral_threshold),
