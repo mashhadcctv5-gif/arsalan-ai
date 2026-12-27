@@ -487,60 +487,70 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         }
 
     # Folds 1-2 are inner selection data; fold 3 is the later untouched approval holdout.
-    def fold_trading(model_name, fold_number, threshold, allowed_regimes=None):
+    def fold_trading(model_name, fold_number, threshold, allowed_regimes=None, stop_loss=stop_loss_atr):
         start = int(fold_edges[fold_number])
         end = int(fold_edges[fold_number + 1])
         return _oof_trade_metrics(
             candles, indices[start:end], fold_probability_cache[model_name][fold_number],
             horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
-            cost_aware_threshold, stop_loss_atr, regimes[start:end], allowed_regimes,
+            cost_aware_threshold, stop_loss, regimes[start:end], allowed_regimes,
             max_index=int(indices[end - 1]),
             entry_confidence_threshold=float(threshold),
         )
 
     threshold_selection_reports = {}
     selected_thresholds = {}
+    selected_stop_losses = {}
+    stop_loss_candidates = [0.75, 1.0, 1.25, 1.5, 2.0]
     for model_name in fitted:
         candidate_reports = {}
         for threshold in confidence_candidates:
-            inner_parts = [fold_trading(model_name, fold, threshold) for fold in (0, 1)]
-            trades = sum(int(part.get("trades", 0)) for part in inner_parts)
-            wins = sum(int(part.get("wins", 0)) for part in inner_parts)
-            gross_profit = sum(float(part.get("gross_profit", 0.0)) for part in inner_parts)
-            gross_loss = sum(float(part.get("gross_loss", 0.0)) for part in inner_parts)
-            net_return = float(np.prod([1.0 + float(part.get("net_total_return", 0.0)) for part in inner_parts]) - 1.0)
-            win_rate = float(wins / trades) if trades else None
-            profit_factor = gross_profit / gross_loss if gross_loss > 0 else None
-            candidate_reports[str(threshold)] = {
-                "trades": trades, "wins": wins, "win_rate": win_rate,
-                "net_total_return": net_return, "profit_factor": profit_factor,
-            }
-        def threshold_score(threshold):
-            metrics = candidate_reports[str(threshold)]
+            for candidate_stop in stop_loss_candidates:
+                inner_parts = [
+                    fold_trading(model_name, fold, threshold, stop_loss=candidate_stop)
+                    for fold in (0, 1)
+                ]
+                trades = sum(int(part.get("trades", 0)) for part in inner_parts)
+                wins = sum(int(part.get("wins", 0)) for part in inner_parts)
+                gross_profit = sum(float(part.get("gross_profit", 0.0)) for part in inner_parts)
+                gross_loss = sum(float(part.get("gross_loss", 0.0)) for part in inner_parts)
+                net_return = float(np.prod([1.0 + float(part.get("net_total_return", 0.0)) for part in inner_parts]) - 1.0)
+                win_rate = float(wins / trades) if trades else None
+                profit_factor = gross_profit / gross_loss if gross_loss > 0 else None
+                key = f"{threshold}|{candidate_stop}"
+                candidate_reports[key] = {
+                    "trades": trades, "wins": wins, "win_rate": win_rate,
+                    "net_total_return": net_return, "profit_factor": profit_factor,
+                }
+        def candidate_score(key):
+            metrics = candidate_reports[key]
             trades = int(metrics["trades"])
             win_rate = float(metrics["win_rate"] or 0.0)
             net_return = float(metrics["net_total_return"])
             profit_factor = float(metrics["profit_factor"] or 0.0)
             quality = win_rate >= 0.51 and net_return > 0.0 and profit_factor >= 1.20
-            return (1 if trades >= 20 else 0, 1 if quality else 0,
-                    net_return, win_rate, profit_factor, trades)
-        selected = max(confidence_candidates, key=threshold_score)
-        selected_thresholds[model_name] = float(selected)
+            return (1 if trades >= 30 else 0, 1 if quality and trades >= 30 else 0,
+                    trades if trades >= 30 else 0, net_return, profit_factor, win_rate)
+        selected_key = max(candidate_reports, key=candidate_score)
+        selected_threshold, selected_stop = (float(v) for v in selected_key.split("|"))
+        selected_thresholds[model_name] = selected_threshold
+        selected_stop_losses[model_name] = selected_stop
         threshold_selection_reports[model_name] = {
-            "selected_threshold": float(selected),
+            "selected_threshold": selected_threshold,
+            "selected_stop_loss_atr": selected_stop,
             "candidates": candidate_reports,
             "selection_source": "inner_folds_1_and_2_only",
         }
         for fold_number in range(3):
             reports[model_name]["fold_metrics"][fold_number]["oof_trading"] = fold_trading(
-                model_name, fold_number, selected
+                model_name, fold_number, selected_threshold, stop_loss=selected_stop
             )
         all_probabilities = np.vstack(fold_probability_cache[model_name])
         reports[model_name]["oof_trading"] = _oof_trade_metrics(
             candles, fold_indices, all_probabilities, horizon,
             float(fee_bps_per_side), float(slippage_bps_per_side),
-            cost_aware_threshold, stop_loss_atr, fold_regimes,
-            entry_confidence_threshold=float(selected),
+            cost_aware_threshold, selected_stop, fold_regimes,
+            entry_confidence_threshold=selected_threshold,
         )
 
     def aggregate_inner_trading(model_name):
@@ -588,7 +598,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     inner_scores = {name: aggregate_inner_trading(name) for name in fitted}
     def inner_trading_score(model_name):
         trade = inner_scores[model_name]
-        has_minimum_activity = int(trade.get("trades", 0)) >= 10
+        has_minimum_activity = int(trade.get("trades", 0)) >= 30
         return (
             1 if has_minimum_activity else 0,
             float(trade.get("net_total_return", 0.0)),
@@ -597,6 +607,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         )
     winner = max(fitted, key=inner_trading_score)
     selected_entry_confidence_threshold = selected_thresholds[winner]
+    selected_stop_loss_atr = selected_stop_losses[winner]
     final_model = _models()[winner]
     final_model.fit(x, y)
     final_model.entry_confidence_threshold = float(selected_entry_confidence_threshold)
@@ -604,7 +615,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     inner_regime_stats = aggregate_inner_regimes(winner)
     selected_regimes = [
         name for name, stats in inner_regime_stats.items()
-        if int(stats.get("trades", 0)) >= 10
+        if int(stats.get("trades", 0)) >= 30
         and float(stats.get("win_rate") or 0.0) >= 0.55
         and float(stats.get("net_total_return", 0.0)) > 0.0
         and isinstance(stats.get("profit_factor"), (int, float))
@@ -616,7 +627,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             candles, indices[holdout_start:holdout_end],
             fold_probability_cache[winner][2],
             horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
-            cost_aware_threshold, stop_loss_atr,
+            cost_aware_threshold, selected_stop_loss_atr,
             regimes[holdout_start:holdout_end], selected_regimes,
             max_index=int(indices[holdout_end - 1]),
             entry_confidence_threshold=selected_entry_confidence_threshold,
@@ -666,6 +677,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         },
         "selection_method": "best_aggregated_inner_folds_net_trading_return_then_untouched_outer_holdout",
         "selected_entry_confidence_threshold": float(selected_entry_confidence_threshold),
+        "selected_stop_loss_atr": float(selected_stop_loss_atr),
         "confidence_threshold_selection": {
             "method": "inner_fold_grid_search" if entry_confidence_threshold is None else "fixed_user_supplied",
             "candidate_thresholds": confidence_candidates,
@@ -741,7 +753,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "slippage_bps_per_side": float(slippage_bps_per_side),
             "round_trip_cost_bps": round_trip_cost_bps,
             "cost_buffer_bps": float(cost_buffer_bps),
-            "stop_loss_atr": float(stop_loss_atr),
+            "stop_loss_atr": float(selected_stop_loss_atr),
             "label_method": "first_touch_symmetric_max_1.5_ATR_or_cost_aware_neutral_band_with_conservative_same_candle_tie",
             "expiry_fallback": "cost_adjusted_close_return",
         },
