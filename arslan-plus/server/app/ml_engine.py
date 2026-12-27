@@ -231,7 +231,7 @@ def _models():
 
 
 
-def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold):
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
     low = np.asarray([float(v["low"]) for v in candles])
@@ -259,9 +259,10 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         entry = float(opn[entry_i])
         if atr <= 0 or entry <= 0:
             continue
-        dist = max(1.5 * atr, entry * float(barrier_threshold))
-        tp = entry + side * dist
-        sl = entry - side * dist
+        target_dist = max(1.5 * atr, entry * float(barrier_threshold))
+        stop_dist = max(float(stop_loss_atr) * atr, entry * float(barrier_threshold))
+        tp = entry + side * target_dist
+        sl = entry - side * stop_dist
         end_i = min(entry_i + horizon - 1, len(close)-1)
         exit_i, exit_price, reason = end_i, float(close[end_i]), "time"
         for j in range(entry_i, end_i+1):
@@ -305,7 +306,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        symbol: str = "BTCUSDT",
                        fee_bps_per_side: float = 1.0,
                        slippage_bps_per_side: float | None = None,
-                       cost_buffer_bps: float = 2.0) -> dict[str, Any]:
+                       cost_buffer_bps: float = 2.0,
+                        stop_loss_atr: float = 1.0) -> dict[str, Any]:
     if len(candles) < 220:
         return {"status": "insufficient_history", "required_candles": 220,
                 "received_candles": len(candles), "decision": "WAIT"}
@@ -382,7 +384,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     "oof_trading": _oof_trade_metrics(
                         candles, indices[validation_start:validation_end], aligned,
                         horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
-                        cost_aware_threshold,
+                        cost_aware_threshold, stop_loss_atr,
                     ),
                 })
                 details.append({
@@ -397,7 +399,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(fold_probabilities)
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
-            trading = _oof_trade_metrics(candles, fold_indices, observed_probabilities, horizon, float(fee_bps_per_side), float(slippage_bps_per_side), cost_aware_threshold)
+            trading = _oof_trade_metrics(candles, fold_indices, observed_probabilities, horizon, float(fee_bps_per_side), float(slippage_bps_per_side), cost_aware_threshold, stop_loss_atr)
             reports[name] = {
                 "oof_trading": trading,
                 "accuracy": float(accuracy_score(observed_y, predicted)),
@@ -561,6 +563,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "slippage_bps_per_side": float(slippage_bps_per_side),
             "round_trip_cost_bps": round_trip_cost_bps,
             "cost_buffer_bps": float(cost_buffer_bps),
+            "stop_loss_atr": float(stop_loss_atr),
             "label_method": "first_touch_symmetric_max_1.5_ATR_or_cost_aware_neutral_band_with_conservative_same_candle_tie",
             "expiry_fallback": "cost_adjusted_close_return",
         },
