@@ -93,6 +93,7 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
         tr = np.maximum(high[i-13:i+1] - low[i-13:i+1],
                         np.maximum(np.abs(high[i-13:i+1] - close[i-14:i]),
                                    np.abs(low[i-13:i+1] - close[i-14:i])))
+        atr = float(np.mean(tr))
         regime = _regime_at(close, i)
         regimes.append(regime)
         rows.append([
@@ -104,8 +105,28 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
             (close[i]-low[i])/(high[i]-low[i]) if high[i] > low[i] else 0.5,
             ret(12), *_regime_vector(regime),
         ])
-        future_return = close[i+horizon] / close[i] - 1.0
-        labels.append(1 if future_return > threshold else (-1 if future_return < -threshold else 0))
+        # Trade-outcome label: which 1.5-ATR barrier is touched first?
+        # If both barriers are touched in one candle, mark it neutral (conservative).
+        # If neither is touched within the horizon, use the expiry return only when
+        # it exceeds estimated round-trip costs plus the safety buffer.
+        barrier = max(1.5 * atr, close[i] * threshold)
+        upper, lower = close[i] + barrier, close[i] - barrier
+        outcome = 0
+        for j in range(i + 1, i + horizon + 1):
+            hit_up, hit_down = high[j] >= upper, low[j] <= lower
+            if hit_up and hit_down:
+                outcome = 0
+                break
+            if hit_up:
+                outcome = 1
+                break
+            if hit_down:
+                outcome = -1
+                break
+        else:
+            expiry_return = close[i+horizon] / close[i] - 1.0
+            outcome = 1 if expiry_return > threshold else (-1 if expiry_return < -threshold else 0)
+        labels.append(outcome)
         indices.append(i)
 
     return np.asarray(rows, dtype=float), np.asarray(labels, dtype=int), indices, regimes
@@ -322,6 +343,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "slippage_bps_per_side": float(slippage_bps_per_side),
             "round_trip_cost_bps": round_trip_cost_bps,
             "cost_buffer_bps": float(cost_buffer_bps),
+            "label_method": "first_touch_symmetric_1.5_ATR_barriers_with_conservative_same_candle_tie",
+            "expiry_fallback": "cost_adjusted_close_return",
         },
         "validation": {
             "method": "expanding_window_purged_walk_forward",
