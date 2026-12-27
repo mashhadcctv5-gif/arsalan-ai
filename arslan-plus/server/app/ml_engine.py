@@ -17,6 +17,19 @@ FEATURE_NAMES = (
     "volume_ratio_20", "close_location", "momentum_12",
 )
 CLASS_NAMES = {-1: "down", 0: "neutral", 1: "up"}
+ENTRY_CONFIDENCE_THRESHOLD = 0.55
+BOLD_CONFIDENCE_THRESHOLD = 0.80
+
+
+def _ema_last(values: np.ndarray, period: int) -> float:
+    """Return the latest EMA using an SMA seed and standard EMA recursion."""
+    if len(values) < period:
+        return float(np.mean(values))
+    current = float(np.mean(values[:period]))
+    alpha = 2.0 / (period + 1)
+    for value in values[period:]:
+        current = alpha * float(value) + (1.0 - alpha) * current
+    return current
 
 
 def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
@@ -32,10 +45,10 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
         def ret(k: int) -> float:
             return close[i] / close[i-k] - 1.0
 
-        ema12 = float(np.mean(close[i-11:i+1]))
-        ema26 = float(np.mean(close[i-25:i+1]))
-        ema20 = float(np.mean(close[i-19:i+1]))
-        ema50 = float(np.mean(close[i-49:i+1]))
+        ema12 = _ema_last(close[:i+1], 12)
+        ema26 = _ema_last(close[:i+1], 26)
+        ema20 = _ema_last(close[:i+1], 20)
+        ema50 = _ema_last(close[:i+1], 50)
         changes = np.diff(close[i-14:i+1])
         gains = np.maximum(changes, 0).mean()
         losses = np.maximum(-changes, 0).mean()
@@ -132,10 +145,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     winner = min(fitted, key=lambda key: fitted[key][1])
     final_model = _models()[winner]
     final_model.fit(x, y)
-    latest = _dataset(candles, horizon, neutral_threshold)
-    latest_x = latest[0]
-    # The latest candle has no future label; calculate its feature vector using a
-    # temporary one-step extension whose label is intentionally ignored.
+    # The latest candle has no future label; calculate its features from data
+    # available up to and including that candle only.
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
     high = np.asarray([float(c["high"]) for c in candles], dtype=float)
     low = np.asarray([float(c["low"]) for c in candles], dtype=float)
@@ -143,8 +154,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     volume = np.asarray([float(c["volume"]) for c in candles], dtype=float)
     i = len(close)-1
     def ret(k): return close[i]/close[i-k]-1.0
-    e12, e26 = close[i-11:i+1].mean(), close[i-25:i+1].mean()
-    e20, e50 = close[i-19:i+1].mean(), close[i-49:i+1].mean()
+    e12, e26 = _ema_last(close[:i+1], 12), _ema_last(close[:i+1], 26)
+    e20, e50 = _ema_last(close[:i+1], 20), _ema_last(close[:i+1], 50)
     ch = np.diff(close[i-14:i+1]); g=np.maximum(ch,0).mean(); l=np.maximum(-ch,0).mean()
     rsi = 100.0 if l == 0 and g > 0 else (50.0 if l == 0 else 100.0-100.0/(1.0+g/l))
     vm = volume[i-19:i+1].mean()
@@ -157,6 +168,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
+    decision = direction.upper() if confidence >= ENTRY_CONFIDENCE_THRESHOLD and direction != "neutral" else "WAIT"
+    confidence_tier = (
+        "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD
+        else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL")
+    )
     return {
         "status": "evaluated",
         "target_definition": {"horizon_candles": horizon, "neutral_band_abs_return": neutral_threshold},
@@ -167,7 +183,13 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "latest_probabilities": probabilities,
         "latest_class": direction,
         "confidence": confidence,
-        "decision": direction.upper() if confidence >= 0.55 and direction != "neutral" else "WAIT",
+        "confidence_percent": round(confidence * 100.0, 2),
+        "confidence_tier": confidence_tier,
+        "confidence_thresholds": {
+            "entry_minimum": ENTRY_CONFIDENCE_THRESHOLD,
+            "bold_strictly_above": BOLD_CONFIDENCE_THRESHOLD,
+        },
+        "decision": decision,
         "warning": "Research-only model. Holdout metrics are not a guarantee of future performance; fees, spread and slippage are not yet included. No orders are placed.",
         "feature_names": list(FEATURE_NAMES),
     }
