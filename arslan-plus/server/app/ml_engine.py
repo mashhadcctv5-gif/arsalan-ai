@@ -334,7 +334,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        neutral_threshold: float = 0.002,
                        artifact_path: str | None = None,
                        symbol: str = "BTCUSDT",
-                       fee_bps_per_side: float = 1.0,
+                       fee_bps_per_side: float = 5.0,
                        slippage_bps_per_side: float | None = None,
                        cost_buffer_bps: float = 2.0,
                         stop_loss_atr: float = 1.5,
@@ -355,7 +355,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     confidence_candidates = (
         [float(entry_confidence_threshold)]
         if entry_confidence_threshold is not None
-        else [0.50, 0.52, 0.54, 0.56, 0.58, 0.60, 0.62, 0.65, 0.68, 0.70, 0.75]
+        else [0.40, 0.42, 0.45, 0.48, 0.50, 0.52, 0.54, 0.56, 0.58, 0.60, 0.62, 0.65, 0.68, 0.70, 0.75]
     )
     if any(value < 0.40 or value > 0.90 for value in confidence_candidates):
         raise ValueError("entry confidence thresholds must be between 0.40 and 0.90")
