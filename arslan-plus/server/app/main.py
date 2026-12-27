@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 from datetime import datetime, timezone
@@ -10,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Query
 
 from .ml_engine import train_walk_forward
 from .indicator_engine import calculate_indicators
+from .learning_engine import record_training_run, learning_status
 
 app = FastAPI(
     title="ARSLAN PLUS Intelligence API",
@@ -278,3 +280,62 @@ async def model_analysis(
         "model": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+LEARNING_INTERVAL_SECONDS = 6 * 60 * 60
+_learning_task: asyncio.Task | None = None
+
+
+async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500):
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+    result = await asyncio.to_thread(train_walk_forward, candles, horizon=3, neutral_threshold=0.002)
+    saved = record_training_run(symbol, timeframe, provider, len(candles), result)
+    saved["primary_error"] = primary_error
+    return saved
+
+
+async def _learning_loop():
+    # A short delay lets the API finish startup before the first research cycle.
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await _run_learning_cycle()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Keep the API alive if an upstream exchange or a training cycle fails.
+            pass
+        await asyncio.sleep(LEARNING_INTERVAL_SECONDS)
+
+
+@app.on_event("startup")
+async def start_learning_loop():
+    global _learning_task
+    if _learning_task is None or _learning_task.done():
+        _learning_task = asyncio.create_task(_learning_loop())
+
+
+@app.on_event("shutdown")
+async def stop_learning_loop():
+    global _learning_task
+    if _learning_task is not None:
+        _learning_task.cancel()
+        try:
+            await _learning_task
+        except asyncio.CancelledError:
+            pass
+        _learning_task = None
+
+
+@app.get("/v1/learning/status")
+def get_learning_status(limit: int = Query(20, ge=1, le=100)):
+    return learning_status(limit)
+
+
+@app.post("/v1/learning/train")
+async def train_now(
+    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
+    timeframe: str = Query("15m"),
+    limit: int = Query(500, ge=220, le=500),
+):
+    return await _run_learning_cycle(symbol.upper(), timeframe, limit)
