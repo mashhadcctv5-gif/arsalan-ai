@@ -8,7 +8,7 @@ import re
 import joblib
 
 import numpy as np
-from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, RandomForestClassifier, VotingClassifier
+from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier, VotingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
@@ -197,20 +197,14 @@ def _models():
         ]),
         "random_forest": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("model", RandomForestClassifier(n_estimators=40, max_depth=7, min_samples_leaf=5,
+            ("model", RandomForestClassifier(n_estimators=30, max_depth=7, min_samples_leaf=5,
                                              class_weight="balanced_subsample", random_state=42,
                                              n_jobs=1)),
         ]),
         "extra_trees": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("model", ExtraTreesClassifier(n_estimators=40, max_depth=8, min_samples_leaf=5,
+            ("model", ExtraTreesClassifier(n_estimators=30, max_depth=8, min_samples_leaf=5,
                                            class_weight="balanced", random_state=42, n_jobs=1)),
-        ]),
-        "hist_gradient_boosting": Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("model", HistGradientBoostingClassifier(max_iter=80, learning_rate=0.06,
-                                                      max_leaf_nodes=15, l2_regularization=1.0,
-                                                      random_state=42)),
         ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
@@ -222,11 +216,11 @@ def _models():
                         ("model", LogisticRegression(max_iter=1000, class_weight="balanced", C=0.5)),
                     ])),
                     ("forest", RandomForestClassifier(
-                        n_estimators=40, max_depth=7, min_samples_leaf=6,
+                        n_estimators=30, max_depth=7, min_samples_leaf=6,
                         class_weight="balanced_subsample", random_state=43, n_jobs=1,
                     )),
                     ("extra", ExtraTreesClassifier(
-                        n_estimators=40, max_depth=8, min_samples_leaf=6,
+                        n_estimators=30, max_depth=8, min_samples_leaf=6,
                         class_weight="balanced", random_state=43, n_jobs=1,
                     )),
                 ],
