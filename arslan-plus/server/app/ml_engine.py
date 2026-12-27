@@ -107,12 +107,24 @@ def _models():
 
 def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        neutral_threshold: float = 0.002,
-                       artifact_path: str | None = None) -> dict[str, Any]:
+                       artifact_path: str | None = None,
+                       symbol: str = "BTCUSDT",
+                       fee_bps_per_side: float = 1.0,
+                       slippage_bps_per_side: float | None = None,
+                       cost_buffer_bps: float = 2.0) -> dict[str, Any]:
     if len(candles) < 220:
         return {"status": "insufficient_history", "required_candles": 220,
                 "received_candles": len(candles), "decision": "WAIT"}
 
-    x, y, indices = _dataset(candles, horizon, neutral_threshold)
+    normalized_symbol = str(symbol).upper()
+    if slippage_bps_per_side is None:
+        slippage_bps_per_side = 5.0 if normalized_symbol in {"SOLUSDT", "DOGEUSDT"} else 3.0
+    round_trip_cost_bps = 2.0 * (float(fee_bps_per_side) + float(slippage_bps_per_side))
+    cost_aware_threshold = max(
+        float(neutral_threshold),
+        (round_trip_cost_bps + float(cost_buffer_bps)) / 10_000.0,
+    )
+    x, y, indices = _dataset(candles, horizon, cost_aware_threshold)
     if len(x) < 150 or len(np.unique(y)) < 2:
         return {"status": "insufficient_class_diversity", "samples": len(x),
                 "classes": sorted(int(v) for v in np.unique(y)), "decision": "WAIT"}
@@ -250,7 +262,17 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     )
     return {
         "status": "evaluated",
-        "target_definition": {"horizon_candles": horizon, "neutral_band_abs_return": neutral_threshold},
+        "target_definition": {
+            "horizon_candles": horizon,
+            "base_neutral_band_abs_return": float(neutral_threshold),
+            "effective_neutral_band_abs_return": cost_aware_threshold,
+            "cost_aware_labels": True,
+            "symbol": normalized_symbol,
+            "fee_bps_per_side": float(fee_bps_per_side),
+            "slippage_bps_per_side": float(slippage_bps_per_side),
+            "round_trip_cost_bps": round_trip_cost_bps,
+            "cost_buffer_bps": float(cost_buffer_bps),
+        },
         "validation": {
             "method": "expanding_window_purged_walk_forward",
             "folds": 3,
@@ -273,6 +295,6 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "bold_strictly_above": BOLD_CONFIDENCE_THRESHOLD,
         },
         "decision": decision,
-        "warning": "Research-only model. Metrics aggregate three purged chronological out-of-fold windows. They are not a guarantee of future performance; fees, spread and slippage are not yet included. No orders are placed.",
+        "warning": "Research-only model. Labels use a neutral band no smaller than estimated round-trip fees and slippage plus a safety buffer. Reported metrics are classification metrics, not net trading returns; spread/market impact and realized execution costs may differ. No orders are placed.",
         "feature_names": list(FEATURE_NAMES),
     }
