@@ -15,10 +15,13 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 
+REGIME_NAMES = ("bull_trend", "bear_trend", "range", "high_volatility", "transition")
 FEATURE_NAMES = (
     "return_1", "return_3", "return_6", "range_pct", "body_pct",
     "ema_gap_12_26", "ema_gap_20_50", "rsi_14", "volatility_14",
     "volume_ratio_20", "close_location", "momentum_12",
+    "regime_bull_trend", "regime_bear_trend", "regime_range",
+    "regime_high_volatility", "regime_transition",
 )
 CLASS_NAMES = {-1: "down", 0: "neutral", 1: "up"}
 ENTRY_CONFIDENCE_THRESHOLD = 0.55
@@ -36,13 +39,41 @@ def _ema_last(values: np.ndarray, period: int) -> float:
     return current
 
 
+def _regime_at(close: np.ndarray, index: int) -> str:
+    """Causal regime tag: uses only candles at or before index."""
+    current_vol = float(np.std(np.diff(np.log(close[index-14:index+1]))))
+    historical_vols = []
+    start = max(50, index - 100)
+    for j in range(start, index + 1):
+        if j >= 14:
+            historical_vols.append(float(np.std(np.diff(np.log(close[j-14:j+1])))))
+    baseline = float(np.median(historical_vols)) if historical_vols else current_vol
+    if baseline > 0 and current_vol > baseline * 1.5:
+        return "high_volatility"
+    ema20 = _ema_last(close[:index+1], 20)
+    ema50 = _ema_last(close[:index+1], 50)
+    gap = (ema20 - ema50) / close[index]
+    momentum = close[index] / close[index-12] - 1.0
+    if gap > 0.0015 and momentum > 0:
+        return "bull_trend"
+    if gap < -0.0015 and momentum < 0:
+        return "bear_trend"
+    if abs(gap) <= 0.0015 and abs(momentum) <= 0.01:
+        return "range"
+    return "transition"
+
+
+def _regime_vector(regime: str) -> list[float]:
+    return [1.0 if regime == name else 0.0 for name in REGIME_NAMES]
+
+
 def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
     high = np.asarray([float(c["high"]) for c in candles], dtype=float)
     low = np.asarray([float(c["low"]) for c in candles], dtype=float)
     opn = np.asarray([float(c["open"]) for c in candles], dtype=float)
     volume = np.asarray([float(c["volume"]) for c in candles], dtype=float)
-    rows, labels, indices = [], [], []
+    rows, labels, indices, regimes = [], [], [], []
 
     # Every feature at t uses data no later than t. The label uses t+horizon.
     for i in range(50, len(close) - horizon):
@@ -62,6 +93,8 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
         tr = np.maximum(high[i-13:i+1] - low[i-13:i+1],
                         np.maximum(np.abs(high[i-13:i+1] - close[i-14:i]),
                                    np.abs(low[i-13:i+1] - close[i-14:i])))
+        regime = _regime_at(close, i)
+        regimes.append(regime)
         rows.append([
             ret(1), ret(3), ret(6), (high[i]-low[i])/close[i],
             (close[i]-opn[i])/close[i],
@@ -69,13 +102,13 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
             rsi, float(np.std(np.diff(np.log(close[i-14:i+1])))),
             float(volume[i]/vol_mean) if vol_mean > 0 else 0.0,
             (close[i]-low[i])/(high[i]-low[i]) if high[i] > low[i] else 0.5,
-            ret(12),
+            ret(12), *_regime_vector(regime),
         ])
         future_return = close[i+horizon] / close[i] - 1.0
         labels.append(1 if future_return > threshold else (-1 if future_return < -threshold else 0))
         indices.append(i)
 
-    return np.asarray(rows, dtype=float), np.asarray(labels, dtype=int), indices
+    return np.asarray(rows, dtype=float), np.asarray(labels, dtype=int), indices, regimes
 
 
 def _models():
@@ -124,7 +157,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         float(neutral_threshold),
         (round_trip_cost_bps + float(cost_buffer_bps)) / 10_000.0,
     )
-    x, y, indices = _dataset(candles, horizon, cost_aware_threshold)
+    x, y, indices, regimes = _dataset(candles, horizon, cost_aware_threshold)
     if len(x) < 150 or len(np.unique(y)) < 2:
         return {"status": "insufficient_class_diversity", "samples": len(x),
                 "classes": sorted(int(v) for v in np.unique(y)), "decision": "WAIT"}
@@ -144,6 +177,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     for name in _models():
         fold_y = []
         fold_probabilities = []
+        fold_regimes = []
         details = []
         try:
             for fold_number in range(3):
@@ -173,6 +207,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 aligned /= aligned.sum(axis=1, keepdims=True)
                 fold_y.append(valid_y)
                 fold_probabilities.append(aligned)
+                fold_regimes.extend(regimes[validation_start:validation_end])
                 details.append({
                     "fold": fold_number + 1,
                     "train_samples": int(len(train_y)),
@@ -193,6 +228,18 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
                 "validation_folds": 3,
             }
+            per_regime = {}
+            regime_array = np.asarray(fold_regimes)
+            for regime_name in REGIME_NAMES:
+                mask = regime_array == regime_name
+                if int(mask.sum()) >= 5:
+                    per_regime[regime_name] = {
+                        "samples": int(mask.sum()),
+                        "accuracy": float(accuracy_score(observed_y[mask], predicted[mask])),
+                    }
+                else:
+                    per_regime[regime_name] = {"samples": int(mask.sum()), "status": "insufficient_samples"}
+            reports[name]["per_regime"] = per_regime
             fold_details[name] = details
             fitted[name] = float(reports[name]["log_loss"])
         except Exception as exc:
@@ -246,10 +293,12 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     ch = np.diff(close[i-14:i+1]); g=np.maximum(ch,0).mean(); l=np.maximum(-ch,0).mean()
     rsi = 100.0 if l == 0 and g > 0 else (50.0 if l == 0 else 100.0-100.0/(1.0+g/l))
     vm = volume[i-19:i+1].mean()
+    latest_regime = _regime_at(close, i)
     latest_row = np.asarray([[ret(1),ret(3),ret(6),(high[i]-low[i])/close[i],
         (close[i]-opn[i])/close[i],(e12-e26)/close[i],(e20-e50)/close[i],rsi,
         np.std(np.diff(np.log(close[i-14:i+1]))),volume[i]/vm if vm>0 else 0.0,
-        (close[i]-low[i])/(high[i]-low[i]) if high[i]>low[i] else 0.5,ret(12)]])
+        (close[i]-low[i])/(high[i]-low[i]) if high[i]>low[i] else 0.5,ret(12),
+        *_regime_vector(latest_regime)]])
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
@@ -287,6 +336,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "model_gate": model_gate,
         "latest_probabilities": probabilities,
         "latest_class": direction,
+        "market_regime": latest_regime,
+        "regime_method": "causal_ema_momentum_and_rolling_volatility",
         "confidence": confidence,
         "confidence_percent": round(confidence * 100.0, 2),
         "confidence_tier": confidence_tier,
