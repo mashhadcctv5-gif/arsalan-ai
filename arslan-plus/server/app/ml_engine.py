@@ -366,6 +366,27 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
     }
 
 
+def _fit_platt_calibrators(probabilities: np.ndarray, labels: np.ndarray, class_order: np.ndarray):
+    calibrators = []
+    for column, class_value in enumerate(class_order):
+        binary_labels = (labels == class_value).astype(int)
+        if len(np.unique(binary_labels)) < 2:
+            return None
+        calibrator = LogisticRegression(C=1.0, solver="lbfgs", max_iter=500)
+        calibrator.fit(np.asarray(probabilities[:, column]).reshape(-1, 1), binary_labels)
+        calibrators.append(calibrator)
+    return calibrators
+
+
+def _apply_platt_calibrators(probabilities: np.ndarray, calibrators) -> np.ndarray:
+    calibrated = np.column_stack([
+        calibrator.predict_proba(np.asarray(probabilities[:, column]).reshape(-1, 1))[:, 1]
+        for column, calibrator in enumerate(calibrators)
+    ])
+    calibrated = np.clip(calibrated, 1e-12, None)
+    return calibrated / calibrated.sum(axis=1, keepdims=True)
+
+
 def _apply_class_bias(probabilities: np.ndarray, bias: list[float] | tuple[float, ...]) -> np.ndarray:
     adjusted = np.asarray(probabilities, dtype=float) * np.asarray(bias, dtype=float)[None, :]
     adjusted = np.clip(adjusted, 1e-12, None)
@@ -490,47 +511,53 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 raw_loss2 = float(log_loss(y2, p2, labels=class_order))
                 raw_ba2 = float(balanced_accuracy_score(y2, class_order[np.argmax(p2, axis=1)]))
                 bias_candidates = []
-                for bias_tuple in product((0.6, 0.8, 1.0, 1.2, 1.4), repeat=3):
+                for bias_tuple in product((0.7, 0.85, 1.0, 1.15, 1.3), repeat=3):
                     calibrated1 = _apply_class_bias(p1, bias_tuple)
-                    pred1 = class_order[np.argmax(calibrated1, axis=1)]
                     bias_candidates.append((
-                        float(balanced_accuracy_score(y1, pred1)),
-                        -float(log_loss(y1, calibrated1, labels=class_order)),
+                        float(log_loss(y1, calibrated1, labels=class_order)),
                         bias_tuple,
                     ))
-                bias_candidates.sort(reverse=True)
-                best_score, best_bias = None, class_bias
-                fold2_start, fold2_end = int(fold_edges[1]), int(fold_edges[2])
-                fold2_indices = indices[fold2_start:fold2_end]
-                fold2_regimes = regimes[fold2_start:fold2_end]
-                fold2_max_index = int(indices[fold2_end - 1])
-                for _, _, bias_tuple in bias_candidates[:12]:
+                bias_candidates.sort(key=lambda item: item[0])
+                best_bias_loss, best_bias = raw_loss2, class_bias
+                for _, bias_tuple in bias_candidates[:20]:
                     calibrated2 = _apply_class_bias(p2, bias_tuple)
-                    pred2 = class_order[np.argmax(calibrated2, axis=1)]
-                    candidate_ba = float(balanced_accuracy_score(y2, pred2))
                     candidate_loss = float(log_loss(y2, calibrated2, labels=class_order))
-                    trade2 = _oof_trade_metrics(
-                        candles, fold2_indices, calibrated2, horizon,
-                        float(fee_bps_per_side), float(slippage_bps_per_side),
-                        cost_aware_threshold, stop_loss_atr, fold2_regimes,
-                        max_index=fold2_max_index,
-                        confidence_threshold=ENTRY_CONFIDENCE_THRESHOLD,
-                        target_atr=target_atr,
-                    )
-                    if int(trade2.get("trades", 0)) < 10:
-                        continue
-                    score = (
-                        candidate_ba, -candidate_loss,
-                        float(trade2.get("net_total_return", 0.0)),
-                        float(trade2.get("profit_factor") or 0.0),
-                    )
-                    if best_score is None or score > best_score:
-                        best_score, best_bias = score, list(bias_tuple)
-                if (best_score is not None and best_score[0] >= raw_ba2 + 0.005
-                        and -best_score[1] <= raw_loss2 + 0.03):
-                    class_bias = best_bias
+                    candidate_ba = float(balanced_accuracy_score(y2, class_order[np.argmax(calibrated2, axis=1)]))
+                    if candidate_ba >= raw_ba2 - 0.005 and candidate_loss < best_bias_loss - 0.001:
+                        best_bias_loss, best_bias = candidate_loss, list(bias_tuple)
+                class_bias = best_bias
 
             biased_fold_probabilities = [
+                _apply_class_bias(probabilities, class_bias) for probabilities in fold_probabilities
+            ]
+            platt_calibrators = None
+            if len(biased_fold_probabilities) >= 2:
+                candidate_calibrators = _fit_platt_calibrators(
+                    biased_fold_probabilities[0], fold_y[0], class_order
+                )
+                if candidate_calibrators:
+                    raw2 = biased_fold_probabilities[1]
+                    calibrated2 = _apply_platt_calibrators(raw2, candidate_calibrators)
+                    raw_loss = float(log_loss(fold_y[1], raw2, labels=class_order))
+                    calibrated_loss = float(log_loss(fold_y[1], calibrated2, labels=class_order))
+                    raw_ba = float(balanced_accuracy_score(
+                        fold_y[1], class_order[np.argmax(raw2, axis=1)]
+                    ))
+                    calibrated_ba = float(balanced_accuracy_score(
+                        fold_y[1], class_order[np.argmax(calibrated2, axis=1)]
+                    ))
+                    if calibrated_loss < raw_loss - 0.001 and calibrated_ba >= raw_ba - 0.005:
+                        platt_calibrators = candidate_calibrators
+
+            if platt_calibrators:
+                calibrated_fold_probabilities = [
+                    _apply_platt_calibrators(probabilities, platt_calibrators)
+                    for probabilities in biased_fold_probabilities
+                ]
+            else:
+                calibrated_fold_probabilities = biased_fold_probabilities
+
+                        biased_fold_probabilities = [
                 _apply_class_bias(probabilities, class_bias) for probabilities in fold_probabilities
             ]
             temperature = 1.0
@@ -548,7 +575,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 temperature = best_temperature
 
             adjusted_fold_probabilities = [
-                _apply_temperature(probabilities, temperature) for probabilities in biased_fold_probabilities
+                _apply_temperature(probabilities, temperature) for probabilities in calibrated_fold_probabilities
             ]
             observed_y = np.concatenate(fold_y)
             observed_probabilities = np.vstack(adjusted_fold_probabilities)
@@ -622,6 +649,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "log_loss": float(log_loss(observed_y, observed_probabilities, labels=class_order)),
                 "temperature": float(temperature),
                 "class_bias": list(class_bias),
+                "platt_calibration_applied": bool(platt_calibrators),
                 "entry_confidence_threshold": float(entry_confidence_threshold),
                 "test_samples": int(len(observed_y)),
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
@@ -715,6 +743,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     final_model.fit(x, y)
     winner_report = reports[winner]
     final_model.arslan_class_bias_ = list(winner_report.get("class_bias", [1.0, 1.0, 1.0]))
+    final_model.arslan_platt_calibrators_ = winner_report.get("platt_calibrators")
     final_model.arslan_temperature_ = float(winner_report.get("temperature", 1.0))
     final_model.arslan_confidence_threshold_ = float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD))
     inner_regime_stats = aggregate_inner_regimes(winner)
@@ -789,6 +818,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
         "temperature": float(winner_report.get("temperature", 1.0)),
         "class_bias": list(winner_report.get("class_bias", [1.0, 1.0, 1.0])),
+        "platt_calibration_applied": bool(winner_report.get("platt_calibrators")),
         "entry_confidence_threshold": float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
         "regime_filter_applied": bool(selected_regimes),
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
@@ -844,6 +874,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
     proba = _apply_class_bias(np.asarray([proba]), winner_report.get("class_bias", [1.0, 1.0, 1.0]))[0]
+    if winner_report.get("platt_calibrators"):
+        proba = _apply_platt_calibrators(np.asarray([proba]), winner_report["platt_calibrators"])[0]
     proba = _apply_temperature(np.asarray([proba]), float(winner_report.get("temperature", 1.0)))[0]
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
@@ -975,6 +1007,9 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
     probabilities_array = _apply_class_bias(
         np.asarray([probabilities_array]), getattr(model, "arslan_class_bias_", [1.0, 1.0, 1.0])
     )[0]
+    platt_calibrators = getattr(model, "arslan_platt_calibrators_", None)
+    if platt_calibrators:
+        probabilities_array = _apply_platt_calibrators(np.asarray([probabilities_array]), platt_calibrators)[0]
     probabilities_array = _apply_temperature(
         np.asarray([probabilities_array]), float(getattr(model, "arslan_temperature_", 1.0))
     )[0]
