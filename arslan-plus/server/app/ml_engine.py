@@ -380,7 +380,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        slippage_bps_per_side: float | None = None,
                        cost_buffer_bps: float = 2.0,
                         stop_loss_atr: float = 1.5) -> dict[str, Any]:
-    if len(candles) < 220:
+    if len(candles) < 400:
         return {"status": "insufficient_history", "required_candles": 220,
                 "received_candles": len(candles), "decision": "WAIT"}
 
@@ -757,6 +757,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         float((high[i]-max(opn[i],close[i]))/close[i]),
         float((min(opn[i],close[i])-low[i])/close[i]),
         float(np.std(np.diff(np.log(close[i-48:i+1])))),
+        ret(96), ret(192), ret(384),
+        float((e50-e200)/close[i]),
+        float(e200/e200_prev-1.0),
+        float(np.std(np.diff(np.log(close[i-13:i+1]))) /
+              (np.std(np.diff(np.log(close[i-47:i+1]))) + 1e-12)),
 ]])
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
