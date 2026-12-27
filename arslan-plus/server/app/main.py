@@ -463,3 +463,72 @@ async def train_now(
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
     return await _run_learning_cycle(normalized, timeframe, limit)
+
+
+@app.get("/v1/analysis/signal")
+async def actionable_signal(
+    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
+    timeframe: str = Query("15m"),
+):
+    """Rule-based technical setup with explicit ATR risk levels; not an ML probability."""
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, 500)
+    ind = calculate_indicators(candles)
+    if ind.get("status") != "ready" or ind.get("atr_14") is None:
+        return {"symbol": symbol, "decision": "WAIT", "reason": "insufficient_indicator_history",
+                "provider": provider, "indicators": ind}
+    price = float(candles[-1]["close"])
+    atr = float(ind["atr_14"])
+    ema = ind["ema"]
+    macd = ind["macd"]
+    rsi = float(ind["rsi_14"])
+    adx = float(ind["adx_14"] or 0.0)
+    plus_di = float(ind["plus_di_14"] or 0.0)
+    minus_di = float(ind["minus_di_14"] or 0.0)
+    score = 0
+    reasons = []
+    if price > ema["20"] > ema["50"]:
+        score += 1; reasons.append("قیمت بالای EMA20 و EMA50")
+    elif price < ema["20"] < ema["50"]:
+        score -= 1; reasons.append("قیمت زیر EMA20 و EMA50")
+    if macd["histogram"] is not None and macd["histogram"] > 0:
+        score += 1; reasons.append("هیستوگرام MACD مثبت")
+    elif macd["histogram"] is not None and macd["histogram"] < 0:
+        score -= 1; reasons.append("هیستوگرام MACD منفی")
+    if rsi >= 55:
+        score += 1; reasons.append("RSI متمایل به صعود")
+    elif rsi <= 45:
+        score -= 1; reasons.append("RSI متمایل به نزول")
+    if plus_di > minus_di and adx >= 18:
+        score += 1; reasons.append("قدرت روند با DI مثبت")
+    elif minus_di > plus_di and adx >= 18:
+        score -= 1; reasons.append("قدرت روند با DI منفی")
+    if ind["donchian_20"]["breakout_up"]:
+        score += 1; reasons.append("شکست سقف ۲۰ کندلی")
+    elif ind["donchian_20"]["breakout_down"]:
+        score -= 1; reasons.append("شکست کف ۲۰ کندلی")
+    decision = "BUY" if score >= 3 else ("SELL" if score <= -3 else "WAIT")
+    side = 1 if decision == "BUY" else (-1 if decision == "SELL" else 0)
+    # Levels are ATR-based scenario levels, not guaranteed fills or predictions.
+    entry = price
+    stop = entry - side * 1.5 * atr if side else None
+    target1 = entry + side * 1.5 * atr if side else None
+    target2 = entry + side * 3.0 * atr if side else None
+    return {
+        "symbol": symbol, "timeframe": timeframe, "provider": provider,
+        "fallback_used": provider == "nobitex", "as_of": candles[-1]["timestamp"],
+        "price": price, "decision": decision, "directional_score": score,
+        "score_scale": "-5 تا +5؛ امتیاز هم‌جهتی قواعد، نه احتمال موفقیت",
+        "reasons": reasons, "indicators": {
+            "rsi_14": rsi, "adx_14": adx, "ema20": ema["20"], "ema50": ema["50"],
+            "macd_histogram": macd["histogram"], "atr_14": atr,
+            "trend": ind["trend_regime"]
+        },
+        "levels": {"entry_reference": entry, "stop_loss": stop, "target_1": target1,
+                   "target_2": target2, "risk_reward_t1": 1.0 if side else None,
+                   "risk_reward_t2": 2.0 if side else None,
+                   "method": "ATR 1.5x stop; targets 1.5x and 3x ATR",
+                   "status": "scenario_only_not_guaranteed"},
+        "execution_cost_estimate": {"fee_percent_per_side": 0.01,
+            "slippage_percent_per_side_estimate": 0.03 if symbol == "BTCUSDT" else 0.05},
+        "warning": "تحلیل تکنیکال قاعده‌محور است، درصد احتمال موفقیت نیست؛ سفارش واقعی غیرفعال است."
+    }
