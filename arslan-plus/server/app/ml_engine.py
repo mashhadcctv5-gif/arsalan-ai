@@ -355,6 +355,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     reports = {}
     fitted = {}
     fold_details = {}
+    fold_probability_cache = {}
 
     for name in _models():
         fold_y = []
@@ -447,6 +448,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     per_regime[regime_name] = {"samples": int(mask.sum()), "status": "insufficient_samples"}
             reports[name]["per_regime"] = per_regime
             fold_details[name] = details
+            fold_probability_cache[name] = fold_probabilities[1]
             fitted[name] = float(reports[name]["log_loss"])
         except Exception as exc:
             reports[name] = {
@@ -489,12 +491,10 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     ]
     if selected_regimes:
         holdout_start, holdout_end = int(fold_edges[1]), int(fold_edges[2])
-        calibrated_holdout = winner_report["fold_metrics"][1]["oof_trading"]
         # Recompute the approval fold using only regimes that passed the earlier selection fold.
         winner_report["fold_metrics"][1]["oof_trading"] = _oof_trade_metrics(
             candles, indices[holdout_start:holdout_end],
-            # Rebuild the selected model's untouched holdout probabilities from its stored fold prediction.
-            np.vstack([np.asarray(winner_report["_outer_holdout_probabilities"])]),
+            fold_probability_cache[winner],
             horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
             cost_aware_threshold, stop_loss_atr,
             regimes[holdout_start:holdout_end], selected_regimes,
@@ -545,6 +545,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "selection_method": "best_inner_fold_net_trading_return_then_untouched_later_outer_holdout",
         "selection_fold": 1,
         "approval_fold": 2,
+        "selected_regimes": selected_regimes or list(REGIME_NAMES),
+        "regime_filter_applied": bool(selected_regimes),
         "models_passing_outer_holdout_gates": sorted(holdout_candidates),
         "passed": gate_passed,
         "reason": "passed_untouched_outer_holdout_gates" if gate_passed else "rejected_below_untouched_outer_holdout_gates",
@@ -593,7 +595,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
-    decision = direction.upper() if gate_passed and confidence >= ENTRY_CONFIDENCE_THRESHOLD and direction != "neutral" else "WAIT"
+    regime_eligible = not selected_regimes or latest_regime in selected_regimes
+    decision = direction.upper() if gate_passed and regime_eligible and confidence >= ENTRY_CONFIDENCE_THRESHOLD and direction != "neutral" else "WAIT"
     confidence_tier = (
         "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD
         else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL")
