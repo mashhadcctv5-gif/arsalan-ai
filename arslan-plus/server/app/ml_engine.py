@@ -387,7 +387,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        slippage_bps_per_side: float | None = None,
                        cost_buffer_bps: float = 2.0,
                         stop_loss_atr: float = 1.5,
-                        target_atr: float = 1.5) -> dict[str, Any]:
+                        target_atr: float = 1.5,
+                        regime_filter: bool = True) -> dict[str, Any]:
     if len(candles) < 400:
         return {"status": "insufficient_history", "required_candles": 220,
                 "received_candles": len(candles), "decision": "WAIT"}
@@ -701,6 +702,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         and isinstance(stats.get("profit_factor"), (int, float))
         and float(stats["profit_factor"]) >= 1.20
     ]
+    if not regime_filter:
+        selected_regimes = []
     if selected_regimes:
         holdout_start, holdout_end = int(fold_edges[2]), int(fold_edges[3])
         winner_report["fold_metrics"][2]["oof_trading"] = _oof_trade_metrics(
