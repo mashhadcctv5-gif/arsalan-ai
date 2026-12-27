@@ -152,8 +152,44 @@ def compare_strategies(candles: list[dict[str, Any]], timeframe: str,
     positions["buy_and_hold"] = np.ones(n, dtype=float)
     interval_minutes = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080}.get(timeframe, 15)
     bars_per_year = int((365.25 * 24 * 60) / interval_minutes)
+
+    # Spot-compatible variants: never open a short position.
+    ema_long = np.where((close > ema200) & (ema50 > ema200) & (adx >= 18), 1.0, 0.0)
+    ema_long[~(np.isfinite(ema50) & np.isfinite(ema200) & np.isfinite(adx))] = 0.0
+    positions["ema50_200_adx18_long_only"] = ema_long
+
+    donchian_long = np.zeros(n, dtype=float)
+    current_long = 0.0
+    for i in range(20, n):
+        if close[i] > float(np.max(high[i-20:i])):
+            current_long = 1.0
+        elif close[i] < float(np.min(low[i-20:i])):
+            current_long = 0.0
+        donchian_long[i] = current_long
+    positions["donchian20_long_only"] = donchian_long
+
+    rsi_long = np.zeros(n, dtype=float)
+    current_long = 0.0
+    for i in range(n):
+        if np.isfinite(rsi[i]):
+            if rsi[i] < 30:
+                current_long = 1.0
+            elif rsi[i] >= 50:
+                current_long = 0.0
+        rsi_long[i] = current_long
+    positions["rsi14_long_only"] = rsi_long
+
+    # Conservative volatility targeting, capped at 1x exposure and using only past returns.
+    vol_target = np.zeros(n, dtype=float)
+    bar_returns = np.r_[0.0, np.diff(close) / close[:-1]]
+    for i in range(96, n):
+        realized = float(np.std(bar_returns[i-96:i], ddof=1)) * math.sqrt(bars_per_year)
+        weight = min(1.0, 0.15 / realized) if realized > 0 else 0.0
+        vol_target[i] = ema_long[i] * weight
+    positions["ema_trend_long_only_vol_target15"] = vol_target
+
     results = [_metrics(k, v, close, fee_bps, slippage_bps, bars_per_year) for k, v in positions.items()]
-    ranked = sorted(results[:-1], key=lambda x: (x["sharpe_annualized"], x["total_return_pct"]), reverse=True)
+    ranked = sorted([x for x in results if x["strategy"] != "buy_and_hold"], key=lambda x: (x["sharpe_annualized"], x["total_return_pct"]), reverse=True)
     return {
         "status": "completed",
         "candle_count": n,
