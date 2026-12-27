@@ -8,6 +8,8 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException, Query
 
+from .ml_engine import train_walk_forward
+
 app = FastAPI(
     title="ARSLAN PLUS Intelligence API",
     version="0.3.0",
@@ -232,5 +234,27 @@ async def market_features(symbol: str = Query("BTCUSDT", min_length=5, max_lengt
         "primary_error": primary_error,
         "as_of": candles[-1]["timestamp"],
         "features": _features(candles),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/v1/analysis/model")
+async def model_analysis(
+    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
+    timeframe: str = Query("15m"),
+    limit: int = Query(500, ge=220, le=500),
+    horizon: int = Query(3, ge=1, le=12),
+    neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
+):
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+    result = train_walk_forward(candles, horizon=horizon, neutral_threshold=neutral_threshold)
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "provider": provider,
+        "fallback_used": provider == "nobitex",
+        "primary_error": primary_error,
+        "as_of": candles[-1]["timestamp"],
+        "model": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
