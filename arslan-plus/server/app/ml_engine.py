@@ -490,21 +490,45 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 raw_loss2 = float(log_loss(y2, p2, labels=class_order))
                 raw_ba2 = float(balanced_accuracy_score(y2, class_order[np.argmax(p2, axis=1)]))
                 bias_candidates = []
-                for bias_tuple in product((0.7, 0.85, 1.0, 1.15, 1.3), repeat=3):
+                for bias_tuple in product((0.6, 0.8, 1.0, 1.2, 1.4), repeat=3):
                     calibrated1 = _apply_class_bias(p1, bias_tuple)
+                    pred1 = class_order[np.argmax(calibrated1, axis=1)]
                     bias_candidates.append((
-                        float(log_loss(y1, calibrated1, labels=class_order)),
+                        float(balanced_accuracy_score(y1, pred1)),
+                        -float(log_loss(y1, calibrated1, labels=class_order)),
                         bias_tuple,
                     ))
-                bias_candidates.sort(key=lambda item: item[0])
-                best_bias_loss, best_bias = raw_loss2, class_bias
-                for _, bias_tuple in bias_candidates[:20]:
+                bias_candidates.sort(reverse=True)
+                best_score, best_bias = None, class_bias
+                fold2_start, fold2_end = int(fold_edges[1]), int(fold_edges[2])
+                fold2_indices = indices[fold2_start:fold2_end]
+                fold2_regimes = regimes[fold2_start:fold2_end]
+                fold2_max_index = int(indices[fold2_end - 1])
+                for _, _, bias_tuple in bias_candidates[:12]:
                     calibrated2 = _apply_class_bias(p2, bias_tuple)
+                    pred2 = class_order[np.argmax(calibrated2, axis=1)]
+                    candidate_ba = float(balanced_accuracy_score(y2, pred2))
                     candidate_loss = float(log_loss(y2, calibrated2, labels=class_order))
-                    candidate_ba = float(balanced_accuracy_score(y2, class_order[np.argmax(calibrated2, axis=1)]))
-                    if candidate_ba >= raw_ba2 - 0.005 and candidate_loss < best_bias_loss - 0.001:
-                        best_bias_loss, best_bias = candidate_loss, list(bias_tuple)
-                class_bias = best_bias
+                    trade2 = _oof_trade_metrics(
+                        candles, fold2_indices, calibrated2, horizon,
+                        float(fee_bps_per_side), float(slippage_bps_per_side),
+                        cost_aware_threshold, stop_loss_atr, fold2_regimes,
+                        max_index=fold2_max_index,
+                        confidence_threshold=ENTRY_CONFIDENCE_THRESHOLD,
+                        target_atr=target_atr,
+                    )
+                    if int(trade2.get("trades", 0)) < 10:
+                        continue
+                    score = (
+                        candidate_ba, -candidate_loss,
+                        float(trade2.get("net_total_return", 0.0)),
+                        float(trade2.get("profit_factor") or 0.0),
+                    )
+                    if best_score is None or score > best_score:
+                        best_score, best_bias = score, list(bias_tuple)
+                if (best_score is not None and best_score[0] >= raw_ba2 + 0.005
+                        and -best_score[1] <= raw_loss2 + 0.03):
+                    class_bias = best_bias
 
             biased_fold_probabilities = [
                 _apply_class_bias(probabilities, class_bias) for probabilities in fold_probabilities
