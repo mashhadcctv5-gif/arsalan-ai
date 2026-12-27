@@ -7,7 +7,7 @@ import hashlib
 import joblib
 
 import numpy as np
-from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
@@ -91,6 +91,11 @@ def _models():
                                              class_weight="balanced_subsample", random_state=42,
                                              n_jobs=-1)),
         ]),
+        "extra_trees": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", ExtraTreesClassifier(n_estimators=300, max_depth=8, min_samples_leaf=5,
+                                           class_weight="balanced", random_state=42, n_jobs=-1)),
+        ]),
         "hist_gradient_boosting": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
             ("model", HistGradientBoostingClassifier(max_iter=150, learning_rate=0.06,
@@ -150,13 +155,26 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     winner = min(fitted, key=lambda key: fitted[key][1])
     final_model = _models()[winner]
     final_model.fit(x, y)
+    winner_report = reports[winner]
+    candidate_balanced_accuracy = float(winner_report["balanced_accuracy"])
+    candidate_log_loss = float(winner_report["log_loss"])
+    gate_passed = candidate_balanced_accuracy >= 0.40 and candidate_log_loss <= 1.05
+    model_gate = {
+        "passed": gate_passed,
+        "minimum_balanced_accuracy": 0.40,
+        "maximum_log_loss": 1.05,
+        "observed_balanced_accuracy": candidate_balanced_accuracy,
+        "observed_log_loss": candidate_log_loss,
+        "reason": "passed_research_quality_gate" if gate_passed else "rejected_below_research_quality_gate",
+        "live_approval": False,
+    }
     artifact = None
-    if artifact_path:
+    if artifact_path and gate_passed:
         target = Path(artifact_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump(final_model, target)
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
-        artifact = {"path": str(target), "sha256": digest, "role": "research_candidate"}
+        artifact = {"path": str(target), "sha256": digest, "role": "research_candidate_not_live_approved"}
     # The latest candle has no future label; calculate its features from data
     # available up to and including that candle only.
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
@@ -193,6 +211,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "models": reports,
         "selected_model": winner,
         "model_artifact": artifact,
+        "model_gate": model_gate,
         "latest_probabilities": probabilities,
         "latest_class": direction,
         "confidence": confidence,
