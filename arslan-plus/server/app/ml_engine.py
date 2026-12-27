@@ -24,7 +24,7 @@ FEATURE_NAMES = (
     "regime_high_volatility", "regime_transition",
 )
 CLASS_NAMES = {-1: "down", 0: "neutral", 1: "up"}
-ENTRY_CONFIDENCE_THRESHOLD = 0.50
+ENTRY_CONFIDENCE_THRESHOLD = 0.55
 BOLD_CONFIDENCE_THRESHOLD = 0.80
 
 
