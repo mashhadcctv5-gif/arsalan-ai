@@ -336,7 +336,7 @@ async def indicator_analysis(
 async def model_analysis(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
-    days: int = Query(208, ge=7, le=208),
+    days: int = Query(365, ge=7, le=365),
     horizon: int = Query(3, ge=1, le=12),
     neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
     stop_loss_atr: float = Query(1.5, ge=0.5, le=3.0),
@@ -429,7 +429,7 @@ _learning_runtime: dict[str, Any] = {
 }
 
 
-LEARNING_TRAINING_DAYS = 208
+LEARNING_TRAINING_DAYS = 365
 # Best-performing horizons found in 180-day OOF tests; every cycle revalidates.
 LEARNING_HORIZON_BY_SYMBOL = {
     "BTCUSDT": 6,
@@ -441,7 +441,7 @@ LEARNING_HORIZON_BY_SYMBOL = {
 
 async def _get_learning_data(symbol: str, timeframe: str, days: int | None = None):
     """Fetch a meaningful historical window for model training, not only the latest 500 bars."""
-    days = LEARNING_TRAINING_DAYS if days is None else max(7, min(int(days), 208))
+    days = LEARNING_TRAINING_DAYS if days is None else max(7, min(int(days), 365))
     primary_error = None
     try:
         candles = await _binance_history(symbol, timeframe, days)
