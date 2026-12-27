@@ -350,3 +350,52 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "warning": "Research-only model. Labels use a neutral band no smaller than estimated round-trip fees and slippage plus a safety buffer. Reported metrics are classification metrics, not net trading returns; spread/market impact and realized execution costs may differ. No orders are placed.",
         "feature_names": list(FEATURE_NAMES),
     }
+
+
+def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> dict[str, Any]:
+    """Predict the next horizon class from a previously validated, persisted model."""
+    if len(candles) < 70:
+        return {"status": "insufficient_history", "decision": "WAIT"}
+    model = joblib.load(artifact_path)
+    close = np.asarray([float(c["close"]) for c in candles], dtype=float)
+    high = np.asarray([float(c["high"]) for c in candles], dtype=float)
+    low = np.asarray([float(c["low"]) for c in candles], dtype=float)
+    opn = np.asarray([float(c["open"]) for c in candles], dtype=float)
+    volume = np.asarray([float(c["volume"]) for c in candles], dtype=float)
+    i = len(close) - 1
+
+    def ret(k: int) -> float:
+        return close[i] / close[i-k] - 1.0
+
+    e12, e26 = _ema_last(close[:i+1], 12), _ema_last(close[:i+1], 26)
+    e20, e50 = _ema_last(close[:i+1], 20), _ema_last(close[:i+1], 50)
+    changes = np.diff(close[i-14:i+1])
+    gains, losses = np.maximum(changes, 0).mean(), np.maximum(-changes, 0).mean()
+    rsi = 100.0 if losses == 0 and gains > 0 else (50.0 if losses == 0 else 100.0 - 100.0/(1.0+gains/losses))
+    vol_mean = float(volume[i-19:i+1].mean())
+    regime = _regime_at(close, i)
+    row = np.asarray([[
+        ret(1), ret(3), ret(6), (high[i]-low[i])/close[i],
+        (close[i]-opn[i])/close[i], (e12-e26)/close[i], (e20-e50)/close[i],
+        rsi, float(np.std(np.diff(np.log(close[i-14:i+1])))),
+        float(volume[i]/vol_mean) if vol_mean > 0 else 0.0,
+        (close[i]-low[i])/(high[i]-low[i]) if high[i] > low[i] else 0.5,
+        ret(12), *_regime_vector(regime),
+    ]], dtype=float)
+    probabilities_array = model.predict_proba(row)[0]
+    classes = model.named_steps["model"].classes_
+    probabilities = {CLASS_NAMES[int(c)]: float(p) for c, p in zip(classes, probabilities_array)}
+    direction = max(probabilities, key=probabilities.get)
+    confidence = probabilities[direction]
+    decision = direction.upper() if direction != "neutral" and confidence >= ENTRY_CONFIDENCE_THRESHOLD else "WAIT"
+    return {
+        "status": "loaded_validated_artifact",
+        "decision": decision,
+        "predicted_class": direction,
+        "confidence": confidence,
+        "confidence_percent": round(confidence * 100.0, 2),
+        "confidence_tier": "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL"),
+        "probabilities": probabilities,
+        "market_regime": regime,
+        "artifact": str(artifact_path),
+    }
