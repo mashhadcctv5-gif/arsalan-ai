@@ -23,6 +23,9 @@ FEATURE_NAMES = (
     "volume_ratio_20", "close_location", "momentum_12",
     "regime_bull_trend", "regime_bear_trend", "regime_range",
     "regime_high_volatility", "regime_transition",
+    "return_24", "return_48", "atr_pct_14", "ema20_slope_5", "ema50_slope_10",
+    "distance_high_20", "distance_low_20", "volume_zscore_20",
+    "upper_wick_pct", "lower_wick_pct", "realized_vol_48",
 )
 CLASS_NAMES = {-1: "down", 0: "neutral", 1: "up"}
 ENTRY_CONFIDENCE_THRESHOLD = 0.55
@@ -149,6 +152,15 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
             float(volume[i]/vol_mean) if vol_mean > 0 else 0.0,
             (close[i]-low[i])/(high[i]-low[i]) if high[i] > low[i] else 0.5,
             ret(12), *_regime_vector(regime),
+            ret(24), ret(48), atr/close[i],
+            float(ema20_series[i]/ema20_series[i-5]-1.0),
+            float(ema50_series[i]/ema50_series[i-10]-1.0),
+            float(close[i]/np.max(high[i-19:i+1])-1.0),
+            float(close[i]/np.min(low[i-19:i+1])-1.0),
+            float((volume[i]-vol_mean)/(np.std(vol_window)+1e-12)),
+            float((high[i]-max(opn[i],close[i]))/close[i]),
+            float((min(opn[i],close[i])-low[i])/close[i]),
+            float(np.std(np.diff(np.log(close[i-48:i+1])))),
         ])
         # Match the executable OOF trade: enter at the next candle open,
         # size barriers from ATR known at t, and inspect the next horizon candles.
@@ -469,9 +481,19 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     latest_regime = _regime_series(close)[-1]
     latest_row = np.asarray([[ret(1),ret(3),ret(6),(high[i]-low[i])/close[i],
         (close[i]-opn[i])/close[i],(e12-e26)/close[i],(e20-e50)/close[i],rsi,
-        np.std(np.diff(np.log(close[i-14:i+1]))),volume[i]/vm if vm>0 else 0.0,
+        np.std(np.diff(np.log(close[i-14:i+1])),),volume[i]/vm if vm>0 else 0.0,
         (close[i]-low[i])/(high[i]-low[i]) if high[i]>low[i] else 0.5,ret(12),
-        *_regime_vector(latest_regime)]])
+        *_regime_vector(latest_regime),ret(24),ret(48),
+        float(np.mean(np.maximum(high[i-13:i+1]-low[i-13:i+1],
+            np.maximum(np.abs(high[i-13:i+1]-close[i-14:i]),np.abs(low[i-13:i+1]-close[i-14:i]))))/close[i]),
+        float((e20/_ema_last(close[:i-4],20))-1.0),
+        float((e50/_ema_last(close[:i-9],50))-1.0),
+        float(close[i]/np.max(high[i-19:i+1])-1.0),
+        float(close[i]/np.min(low[i-19:i+1])-1.0),
+        float((volume[i]-vm)/(np.std(volume[i-19:i+1])+1e-12)),
+        float((high[i]-max(opn[i],close[i]))/close[i]),
+        float((min(opn[i],close[i])-low[i])/close[i]),
+        float(np.std(np.diff(np.log(close[i-48:i+1]))))]])
     proba = final_model.predict_proba(latest_row)[0]
     model_classes = final_model.named_steps["model"].classes_
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c,p in zip(model_classes,proba)}
@@ -566,6 +588,17 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
         float(volume[i]/vol_mean) if vol_mean > 0 else 0.0,
         (close[i]-low[i])/(high[i]-low[i]) if high[i] > low[i] else 0.5,
         ret(12), *_regime_vector(regime),
+        ret(24), ret(48),
+        float(np.mean(np.maximum(high[i-13:i+1]-low[i-13:i+1],
+            np.maximum(np.abs(high[i-13:i+1]-close[i-14:i]),np.abs(low[i-13:i+1]-close[i-14:i]))))/close[i]),
+        float((e20/_ema_last(close[:i-4],20))-1.0),
+        float((e50/_ema_last(close[:i-9],50))-1.0),
+        float(close[i]/np.max(high[i-19:i+1])-1.0),
+        float(close[i]/np.min(low[i-19:i+1])-1.0),
+        float((volume[i]-vol_mean)/(np.std(volume[i-19:i+1])+1e-12)),
+        float((high[i]-max(opn[i],close[i]))/close[i]),
+        float((min(opn[i],close[i])-low[i])/close[i]),
+        float(np.std(np.diff(np.log(close[i-48:i+1])))),
     ]], dtype=float)
     # Persistent Railway volumes can contain candidates from an older feature schema.
     # Reject stale artifacts safely instead of failing the public signal endpoint.
