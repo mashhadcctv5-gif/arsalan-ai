@@ -31,7 +31,7 @@ jobs:
         run: python -c "from app.main import app; from main import app as compatibility_app; assert app is compatibility_app; print('FastAPI entrypoints OK')"
       - name: Run ZEC walk-forward research on isolated sandbox
         env:
-          ARSLAN_RESEARCH_URL: https://arslan-plus-api-d1fd1d03eb3a6062.up.railway.app
+          ARSLAN_RESEARCH_URL: https://arslan-plus-api-a47a99adf4bd9134.up.railway.app
         run: |
           python - <<'PY'
           import json
@@ -41,7 +41,7 @@ jobs:
           url = os.environ["ARSLAN_RESEARCH_URL"] + (
               "/v1/analysis/model?symbol=ZECUSDT&timeframe=15m&days=520"
               "&horizon=6&neutral_threshold=0.0015&stop_loss_atr=1.5"
-              "&entry_confidence_threshold=0.55"
+              ""
           )
           with urllib.request.urlopen(url, timeout=1500) as response:
               payload = json.load(response)
