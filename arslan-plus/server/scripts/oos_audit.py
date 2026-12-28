@@ -12,6 +12,7 @@ from app.ml_engine import train_walk_forward
 SYMBOL = os.environ["SYMBOL"].upper()
 TIMEFRAME = os.environ.get("TIMEFRAME", "15m")
 DAYS = int(os.environ.get("DAYS", "520"))
+REGIME_FILTER = os.environ.get("REGIME_FILTER", "false").lower() in ("1", "true", "yes")
 HORIZONS = {"BTCUSDT": 6, "DOGEUSDT": 6, "ZECUSDT": 3, "PEPEUSDT": 3}
 
 
@@ -30,7 +31,7 @@ async def main() -> None:
         fee_bps_per_side=5.0,
         stop_loss_atr=2.0,
         target_atr=1.0,
-        regime_filter=False,
+        regime_filter=REGIME_FILTER,
     )
     if result.get("status") != "evaluated":
         raise RuntimeError(
