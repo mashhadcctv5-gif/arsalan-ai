@@ -141,7 +141,8 @@ def _regime_vector(regime: str) -> list[float]:
     return [1.0 if regime == name else 0.0 for name in REGIME_NAMES]
 
 
-def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
+def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float,
+             stop_loss_atr: float = 1.5, target_atr: float = 1.5):
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
     high = np.asarray([float(c["high"]) for c in candles], dtype=float)
     low = np.asarray([float(c["low"]) for c in candles], dtype=float)
@@ -197,8 +198,9 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
         # Match the executable OOF trade: enter at the next candle open,
         # size barriers from ATR known at t, and inspect the next horizon candles.
         entry = float(opn[i + 1])
-        barrier = max(1.5 * atr, entry * threshold)
-        upper, lower = entry + barrier, entry - barrier
+        target_dist = max(float(target_atr) * atr, entry * threshold)
+        stop_dist = max(float(stop_loss_atr) * atr, entry * threshold)
+        upper, lower = entry + target_dist, entry - stop_dist
         outcome = 0
         for j in range(i + 1, i + horizon + 1):
             hit_up, hit_down = high[j] >= upper, low[j] <= lower
@@ -423,7 +425,10 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         float(neutral_threshold),
         (round_trip_cost_bps + float(cost_buffer_bps)) / 10_000.0,
     )
-    x, y, indices, regimes = _dataset(candles, horizon, cost_aware_threshold)
+    x, y, indices, regimes = _dataset(
+        candles, horizon, cost_aware_threshold,
+        stop_loss_atr=stop_loss_atr, target_atr=target_atr,
+    )
     if len(x) < 150 or len(np.unique(y)) < 2:
         return {"status": "insufficient_class_diversity", "samples": len(x),
                 "classes": sorted(int(v) for v in np.unique(y)), "decision": "WAIT"}
