@@ -1,0 +1,48 @@
+name: ARSALAN PLUS 1h out-of-sample audit
+
+on:
+  push:
+    branches: [arslan-plus-fee-audit-20261228]
+    paths:
+      - "arslan-plus/server/scripts/oos_audit.py"
+      - ".github/workflows/arslan-plus-1h-oos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        symbol: [BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT]
+    env:
+      SYMBOL: ${{ matrix.symbol }}
+      TIMEFRAME: 1h
+      DAYS: "520"
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: arslan-plus/server/requirements.txt
+      - name: Install dependencies
+        working-directory: arslan-plus/server
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run 520-day 1h walk-forward OOS audit
+        working-directory: arslan-plus/server
+        run: python scripts/oos_audit.py
+      - name: Upload full audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: arslan-plus-1h-oos-${{ matrix.symbol }}
+          path: arslan-plus/server/oos-${{ matrix.symbol }}.json
+          if-no-files-found: error
+          retention-days: 30
