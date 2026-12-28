@@ -751,7 +751,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             1 if has_minimum_activity else 0,
             float(trade.get("net_total_return", 0.0)),
             float(trade.get("profit_factor") or 0.0),
-            float(reports[model_name]["fold_metrics"][0]["balanced_accuracy"]),
+            float(reports[model_name]["fold_metrics"][1]["balanced_accuracy"]),
         )
     winner = max(fitted, key=inner_trading_score)
     final_model = _models()[winner]
