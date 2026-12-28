@@ -63,7 +63,8 @@ async def main() -> None:
         },
         "result": result,
     }
-    output = Path(f"oos-{symbol}-{RISK_PROFILE}.json")
+    suffix = "" if RISK_PROFILE == "baseline_sl2_tp1" else f"-{RISK_PROFILE}"
+    output = Path(f"oos-{symbol}{suffix}.json")
     output.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     gate = result.get("model_gate", {})
     print(json.dumps({
