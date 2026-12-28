@@ -484,7 +484,9 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 aligned /= aligned.sum(axis=1, keepdims=True)
                 fold_y.append(valid_y)
                 fold_probabilities.append(aligned)
-                fold_regimes.extend(regimes[validation_start:validation_end])
+                fold_regimes.extend(
+                    np.asarray(regimes)[np.asarray(indices[validation_start:validation_end], dtype=int)]
+                )
                 fold_indices.extend(indices[validation_start:validation_end])
                 fold_predicted = class_order[np.argmax(aligned, axis=1)]
                 fold_metrics.append({
@@ -497,7 +499,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                         candles, indices[validation_start:validation_end], aligned,
                         horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
                         cost_aware_threshold, stop_loss_atr,
-                        regimes[validation_start:validation_end],
+                        np.asarray(regimes)[np.asarray(indices[validation_start:validation_end], dtype=int)],
                         max_index=int(indices[validation_end - 1]),
                         target_atr=target_atr,
                     ),
@@ -643,7 +645,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     "oof_trading": _oof_trade_metrics(
                         candles, indices[start:end], adjusted, horizon,
                         float(fee_bps_per_side), float(slippage_bps_per_side),
-                        cost_aware_threshold, stop_loss_atr, regimes[start:end],
+                        cost_aware_threshold, stop_loss_atr,
+                        np.asarray(regimes)[np.asarray(indices[start:end], dtype=int)],
                         max_index=int(indices[end - 1]),
                         confidence_threshold=entry_confidence_threshold,
                         target_atr=target_atr,
@@ -782,7 +785,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             fold_probability_cache[winner],
             horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
             cost_aware_threshold, stop_loss_atr,
-            regimes[holdout_start:holdout_end], selected_regimes,
+            np.asarray(regimes)[np.asarray(indices[holdout_start:holdout_end], dtype=int)], selected_regimes,
             max_index=int(indices[holdout_end - 1]),
             confidence_threshold=float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
             target_atr=float(target_atr),
