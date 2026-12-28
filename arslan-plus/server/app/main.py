@@ -23,6 +23,7 @@ app = FastAPI(
 )
 
 BINANCE_URL = "https://api.binance.com/api/v3/klines"
+BINANCE_DATA_URL = "https://data-api.binance.vision/api/v3/klines"
 NOBITEX_URL = "https://apiv2.nobitex.ir/market/udf/history"
 TIMEFRAMES = {"5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1w"}
 NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D"}
@@ -59,12 +60,20 @@ def _validate_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any]]:
+    params = {"symbol": symbol, "interval": interval, "limit": limit}
+    errors = []
     async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.get(BINANCE_URL, params={"symbol": symbol, "interval": interval, "limit": limit})
-        response.raise_for_status()
-        payload = response.json()
-    rows = [{"timestamp": int(x[0]), "open": x[1], "high": x[2], "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
-    return _validate_candles(rows)
+        for endpoint in (BINANCE_URL, BINANCE_DATA_URL):
+            try:
+                response = await client.get(endpoint, params=params)
+                response.raise_for_status()
+                payload = response.json()
+                rows = [{"timestamp": int(x[0]), "open": x[1], "high": x[2],
+                         "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
+                return _validate_candles(rows)
+            except Exception as exc:
+                errors.append(f"{endpoint}: {type(exc).__name__}: {str(exc)[:180]}")
+    raise RuntimeError("Binance endpoints unavailable: " + " | ".join(errors))
 
 
 async def _binance_history(symbol: str, timeframe: str, days: int) -> list[dict[str, Any]]:
@@ -76,29 +85,34 @@ async def _binance_history(symbol: str, timeframe: str, days: int) -> list[dict[
     expected = days * 86_400_000 // interval_ms
     if expected > 50_000:
         raise HTTPException(status_code=400, detail=f"Requested window is too large ({expected} candles); maximum is 50000.")
-    rows: list[dict[str, Any]] = []
-    cursor = start_ms
+    errors = []
     async with httpx.AsyncClient(timeout=15.0) as client:
-        for _ in range(51):
-            response = await client.get(
-                BINANCE_URL,
-                params={"symbol": symbol, "interval": TIMEFRAMES[timeframe],
-                        "startTime": cursor, "endTime": end_ms, "limit": 1000},
-            )
-            response.raise_for_status()
-            payload = response.json()
-            if not payload:
-                break
-            page = [{"timestamp": int(x[0]), "open": x[1], "high": x[2],
-                     "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
-            rows.extend(page)
-            next_cursor = int(payload[-1][0]) + interval_ms
-            if next_cursor <= cursor or next_cursor > end_ms or len(payload) < 1000:
-                break
-            cursor = next_cursor
-    # De-duplicate page boundaries and enforce chronological OHLCV integrity.
-    unique = {int(row["timestamp"]): row for row in rows}
-    return _validate_candles([unique[t] for t in sorted(unique)])
+        for endpoint in (BINANCE_URL, BINANCE_DATA_URL):
+            rows: list[dict[str, Any]] = []
+            cursor = start_ms
+            try:
+                for _ in range(51):
+                    response = await client.get(
+                        endpoint,
+                        params={"symbol": symbol, "interval": TIMEFRAMES[timeframe],
+                                "startTime": cursor, "endTime": end_ms, "limit": 1000},
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                    if not payload:
+                        break
+                    page = [{"timestamp": int(x[0]), "open": x[1], "high": x[2],
+                             "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
+                    rows.extend(page)
+                    next_cursor = int(payload[-1][0]) + interval_ms
+                    if next_cursor <= cursor or next_cursor > end_ms or len(payload) < 1000:
+                        break
+                    cursor = next_cursor
+                unique = {int(row["timestamp"]): row for row in rows}
+                return _validate_candles([unique[t] for t in sorted(unique)])
+            except Exception as exc:
+                errors.append(f"{endpoint}: {type(exc).__name__}: {str(exc)[:180]}")
+    raise RuntimeError("Binance historical endpoints unavailable: " + " | ".join(errors))
 
 
 async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
