@@ -75,3 +75,20 @@ def test_oos_execution_fills_gap_through_stop_at_observed_open():
     # A fill at the stop would understate the loss by 50 bps.
     assert metrics["trades"] == 1
     assert np.isclose(metrics["net_total_return"], (98.5 / 100.0 - 1.0) - 0.0016)
+
+
+
+def test_dataset_labels_gap_through_stop_as_loss():
+    candles = _flat_candles()
+    candles[385]["open"] = 98.5
+    candles[385]["high"] = 99.0
+    candles[385]["low"] = 98.0
+    candles[385]["close"] = 98.5
+
+    _, labels, indices, _ = _dataset(
+        candles, horizon=1, threshold=0.001,
+        stop_loss_atr=1.0, target_atr=1.0,
+    )
+
+    assert indices[0] == 384
+    assert labels[0] == -1
