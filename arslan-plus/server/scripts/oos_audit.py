@@ -17,6 +17,10 @@ async def main() -> None:
     symbol, candles, provider, primary_error = await _get_learning_data(
         SYMBOL, "15m", 270
     )
+    if len(candles) < 400:
+        raise RuntimeError(
+            f"Insufficient historical candles for a meaningful OOS run: {len(candles)}"
+        )
     result = train_walk_forward(
         candles,
         horizon=HORIZONS[SYMBOL],
@@ -26,6 +30,11 @@ async def main() -> None:
         target_atr=1.0,
         regime_filter=False,
     )
+    if result.get("status") != "evaluated":
+        raise RuntimeError(
+            f"Model evaluation did not complete: {result.get('status')} "
+            f"(samples={result.get('samples')}, classes={result.get('classes')})"
+        )
     payload = {
         "symbol": symbol,
         "timeframe": "15m",
