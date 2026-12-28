@@ -437,8 +437,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     # strictly later than its training window, and training labels whose
     # horizon reaches the validation period are purged.
     n_samples = len(x)
-    first_validation = int(n_samples * 0.40)
-    fold_edges = np.asarray([first_validation, int(n_samples * 0.55), int(n_samples * 0.70), n_samples], dtype=int)
+    first_validation = int(n_samples * 0.35)
+    fold_edges = np.asarray([
+        first_validation, int(n_samples * 0.50), int(n_samples * 0.65),
+        int(n_samples * 0.80), n_samples,
+    ], dtype=int)
     class_order = np.asarray([-1, 0, 1], dtype=int)
     reports = {}
     fitted = {}
@@ -454,7 +457,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         details = []
         fold_metrics = []
         try:
-            for fold_number in range(3):
+            for fold_number in range(4):
                 validation_start = int(fold_edges[fold_number])
                 validation_end = int(fold_edges[fold_number + 1])
                 if validation_end - validation_start < 20:
@@ -508,8 +511,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     "validation_end_index": int(indices[validation_end - 1]),
                 })
 
-            # Calibrate class priors on inner folds, then fit a scalar temperature.
-            # Fold 3 is never used to choose either calibration parameter.
+            # Fit probability calibration on fold 1 and tune temperature on fold 2.
+            # Fold 3 selects the trading threshold; fold 4 remains untouched.
             class_bias = [1.0, 1.0, 1.0]
             if len(fold_probabilities) >= 2:
                 p1, p2 = fold_probabilities[0], fold_probabilities[1]
@@ -590,17 +593,17 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             predicted = class_order[np.argmax(observed_probabilities, axis=1)]
             # Choose the entry-confidence cutoff on inner folds only. Prefer
             # thresholds that meet all trading gates before optimizing return.
-            inner_max_index = int(indices[fold_edges[2] - 1])
-            fold2_start = int(fold_edges[1] - fold_edges[0])
-            fold2_end = int(fold_edges[2] - fold_edges[0])
+            inner_max_index = int(indices[fold_edges[3] - 1])
+            selection_start = int(fold_edges[2] - fold_edges[0])
+            selection_end = int(fold_edges[3] - fold_edges[0])
             threshold_candidates = []
             for candidate_threshold in (0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70):
                 candidate_trade = _oof_trade_metrics(
-                    candles, fold_indices[fold2_start:fold2_end],
-                    adjusted_fold_probabilities[1], horizon,
+                    candles, fold_indices[selection_start:selection_end],
+                    adjusted_fold_probabilities[2], horizon,
                     float(fee_bps_per_side), float(slippage_bps_per_side),
                     cost_aware_threshold, stop_loss_atr,
-                    fold_regimes[fold2_start:fold2_end],
+                    fold_regimes[selection_start:selection_end],
                     max_index=inner_max_index, confidence_threshold=candidate_threshold,
                     target_atr=target_atr,
                 )
@@ -647,11 +650,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     ),
                 })
             trading = _oof_trade_metrics(
-                candles, fold_indices[fold2_start:fold2_end],
-                adjusted_fold_probabilities[1], horizon,
+                candles, fold_indices[selection_start:selection_end],
+                adjusted_fold_probabilities[2], horizon,
                 float(fee_bps_per_side), float(slippage_bps_per_side),
                 cost_aware_threshold, stop_loss_atr,
-                fold_regimes[fold2_start:fold2_end],
+                fold_regimes[selection_start:selection_end],
                 max_index=inner_max_index,
                 confidence_threshold=entry_confidence_threshold,
                 target_atr=target_atr,
@@ -667,7 +670,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 "entry_confidence_threshold": float(entry_confidence_threshold),
                 "test_samples": int(len(observed_y)),
                 "trained_classes": [CLASS_NAMES[int(c)] for c in class_order],
-                "validation_folds": 3,
+                "validation_folds": 4,
                 "fold_metrics": fold_metrics,
             }
             per_regime = {}
@@ -683,7 +686,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     per_regime[regime_name] = {"samples": int(mask.sum()), "status": "insufficient_samples"}
             reports[name]["per_regime"] = per_regime
             fold_details[name] = details
-            fold_probability_cache[name] = adjusted_fold_probabilities[2]
+            fold_probability_cache[name] = adjusted_fold_probabilities[3]
             fitted[name] = float(reports[name]["log_loss"])
         except Exception as exc:
             reports[name] = {
@@ -695,14 +698,14 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         return {
             "status": "all_models_failed",
             "models": reports,
-            "validation": {"method": "three_stage_expanding_walk_forward_with_two_inner_folds_and_untouched_final_holdout", "folds": 3},
+            "validation": {"method": "three_stage_expanding_walk_forward_with_two_inner_folds_and_untouched_final_holdout", "folds": 4},
             "decision": "WAIT",
         }
 
     # Folds 1-2 are inner selection data; fold 3 is the later untouched approval holdout.
     def aggregate_inner_trading(model_name):
         # Fold 1 trains calibration; only fold 2 is eligible for model selection.
-        inner = [reports[model_name]["fold_metrics"][1]["oof_trading"]]
+        inner = [reports[model_name]["fold_metrics"][2]["oof_trading"]]
         trades = sum(int(v.get("trades", 0)) for v in inner)
         wins = sum(int(v.get("wins", 0)) for v in inner)
         gross_profit = sum(float(v.get("gross_profit", 0.0)) for v in inner)
@@ -721,7 +724,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     def aggregate_inner_regimes(model_name):
         # Fold 1 trains calibration; only fold 2 is eligible for model selection.
         inner_by_fold = [
-            reports[model_name]["fold_metrics"][1]["oof_trading"].get("by_regime", {})
+            reports[model_name]["fold_metrics"][2]["oof_trading"].get("by_regime", {})
         ]
         aggregate = {}
         for regime_name in REGIME_NAMES:
@@ -751,7 +754,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             1 if has_minimum_activity else 0,
             float(trade.get("net_total_return", 0.0)),
             float(trade.get("profit_factor") or 0.0),
-            float(reports[model_name]["fold_metrics"][1]["balanced_accuracy"]),
+            float(reports[model_name]["fold_metrics"][2]["balanced_accuracy"]),
         )
     winner = max(fitted, key=inner_trading_score)
     final_model = _models()[winner]
@@ -773,8 +776,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     if not regime_filter:
         selected_regimes = []
     if selected_regimes:
-        holdout_start, holdout_end = int(fold_edges[2]), int(fold_edges[3])
-        winner_report["fold_metrics"][2]["oof_trading"] = _oof_trade_metrics(
+        holdout_start, holdout_end = int(fold_edges[3]), int(fold_edges[4])
+        winner_report["fold_metrics"][3]["oof_trading"] = _oof_trade_metrics(
             candles, indices[holdout_start:holdout_end],
             fold_probability_cache[winner],
             horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
@@ -784,7 +787,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             confidence_threshold=float(winner_report.get("entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD)),
             target_atr=float(target_atr),
         )
-    outer_holdout = winner_report["fold_metrics"][2]
+    outer_holdout = winner_report["fold_metrics"][3]
     candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
     candidate_log_loss = float(outer_holdout["log_loss"])
     trading_report = outer_holdout["oof_trading"]
@@ -800,7 +803,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     )
     holdout_candidates = []
     for model_name in fitted:
-        holdout = reports[model_name]["fold_metrics"][2]
+        holdout = reports[model_name]["fold_metrics"][3]
         trade = holdout["oof_trading"]
         if (
             int(trade.get("trades", 0)) >= 30
@@ -827,9 +830,9 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "balanced_accuracy": candidate_balanced_accuracy,
             "log_loss": candidate_log_loss,
         },
-        "selection_method": "best_aggregated_inner_folds_net_trading_return_then_untouched_outer_holdout",
-        "selection_folds": [1, 2],
-        "approval_fold": 3,
+        "selection_method": "fold_3_net_trading_return_then_untouched_fold_4_holdout",
+        "selection_folds": [1, 2, 3],
+        "approval_fold": 4,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
         "temperature": float(winner_report.get("temperature", 1.0)),
         "class_bias": list(winner_report.get("class_bias", [1.0, 1.0, 1.0])),
@@ -919,14 +922,14 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "expiry_fallback": "cost_adjusted_close_return",
         },
         "validation": {
-            "method": "three_stage_expanding_walk_forward_with_two_inner_folds_and_untouched_final_holdout",
-            "folds": 3,
-            "selection_folds": [1, 2],
-            "approval_fold": 3,
+            "method": "four_stage_expanding_walk_forward_with_calibration_folds_model_selection_fold_and_untouched_final_holdout",
+            "folds": 4,
+            "selection_folds": [1, 2, 3],
+            "approval_fold": 4,
             "fold_details": fold_details.get(winner, []),
             "test_samples": int(winner_report["fold_metrics"][2]["test_samples"]),
             "no_random_shuffle": True,
-            "model_selection": "best_aggregated_inner_folds_net_trading_return_then_untouched_outer_holdout",
+            "model_selection": "fold_3_net_trading_return_then_untouched_fold_4_holdout",
         },
         "models": reports,
         "selected_model": winner,
