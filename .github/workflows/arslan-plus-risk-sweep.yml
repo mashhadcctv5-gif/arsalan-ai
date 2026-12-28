@@ -1,0 +1,55 @@
+name: ARSALAN PLUS risk-reward research sweep
+
+on:
+  push:
+    branches: [arslan-plus-fee-audit-20261228]
+    paths:
+      - "arslan-plus/server/scripts/oos_audit.py"
+      - ".github/workflows/arslan-plus-risk-sweep.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        symbol: [BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT]
+        profile:
+          - { name: baseline_sl2_tp1, stop: "2.0", target: "1.0" }
+          - { name: balanced_sl1_tp1, stop: "1.0", target: "1.0" }
+          - { name: reward_sl1_tp1_5, stop: "1.0", target: "1.5" }
+          - { name: reward_sl1_tp2, stop: "1.0", target: "2.0" }
+    env:
+      SYMBOL: ${{ matrix.symbol }}
+      RISK_PROFILE: ${{ matrix.profile.name }}
+      STOP_LOSS_ATR: ${{ matrix.profile.stop }}
+      TARGET_ATR: ${{ matrix.profile.target }}
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: arslan-plus/server/requirements.txt
+      - name: Install dependencies
+        working-directory: arslan-plus/server
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run 520-day walk-forward risk-profile audit
+        working-directory: arslan-plus/server
+        run: python scripts/oos_audit.py
+      - name: Upload full audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: arslan-plus-risk-${{ matrix.symbol }}-${{ matrix.profile.name }}
+          path: arslan-plus/server/oos-${{ matrix.symbol }}-${{ matrix.profile.name }}.json
+          if-no-files-found: error
+          retention-days: 30
