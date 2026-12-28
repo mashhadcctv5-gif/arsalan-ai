@@ -1,0 +1,93 @@
+name: ARSLAN PLUS backend checks
+
+on:
+  push:
+    branches:
+      - arslan-plus-zec-confidence-lab
+
+concurrency:
+  group: arslan-plus-backend-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: arslan-plus/server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: arslan-plus/server/requirements.txt
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile backend modules
+        run: python -m compileall -q app main.py
+      - name: Verify both FastAPI entrypoints
+        run: python -c "from app.main import app; from main import app as compatibility_app; assert app is compatibility_app; print('FastAPI entrypoints OK')"
+      - name: Expand ZEC horizon and label-sensitivity research on isolated sandbox
+        env:
+          ARSLAN_RESEARCH_URL: https://arslan-plus-api-2a1d0f53c5307a23.up.railway.app
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+
+          base = os.environ["ARSLAN_RESEARCH_URL"]
+          experiments = [
+              ("1h", 3, 0.0008),
+              ("1h", 3, 0.0010),
+              ("1h", 3, 0.0015),
+              ("1h", 3, 0.0020),
+              ("1h", 3, 0.0025),
+              ("1h", 2, 0.0015),
+              ("1h", 4, 0.0015),
+              ("15m", 3, 0.0010),
+          ]
+          results = []
+          for timeframe, horizon, neutral_threshold in experiments:
+              query = urllib.parse.urlencode({
+                  "symbol": "ZECUSDT",
+                  "timeframe": timeframe,
+                  "days": 520,
+                  "horizon": horizon,
+                  "neutral_threshold": neutral_threshold,
+                  "stop_loss_atr": 1.5,
+              })
+              url = f"{base}/v1/analysis/model?{query}"
+              with urllib.request.urlopen(url, timeout=2400) as response:
+                  payload = json.load(response)
+              model = payload.get("model", {})
+              gate = model.get("model_gate", {})
+              trading = gate.get("observed_oof_trading", {})
+              result = {
+                  "timeframe": timeframe,
+                  "horizon": horizon,
+                  "neutral_threshold": neutral_threshold,
+                  "provider": payload.get("provider"),
+                  "candles": payload.get("actual_candle_count"),
+                  "selected_model": model.get("selected_model"),
+                  "selected_threshold": gate.get("selected_entry_confidence_threshold"),
+                  "selected_stop_loss_atr": gate.get("selected_stop_loss_atr"),
+                  "trades": trading.get("trades"),
+                  "wins": trading.get("wins"),
+                  "win_rate": trading.get("win_rate"),
+                  "net_total_return": trading.get("net_total_return"),
+                  "profit_factor": trading.get("profit_factor"),
+                  "max_drawdown": trading.get("max_drawdown"),
+                  "balanced_accuracy": gate.get("classification_diagnostics", {}).get("balanced_accuracy"),
+                  "log_loss": gate.get("classification_diagnostics", {}).get("log_loss"),
+                  "gate_passed": gate.get("passed"),
+              }
+              results.append(result)
+              print(json.dumps(result, ensure_ascii=False), flush=True)
+              assert model.get("status") == "evaluated", model.get("status")
+              assert trading.get("trades") is not None, "Missing OOF trade metrics"
+          print("ALL_EXPERIMENTS=" + json.dumps(results, ensure_ascii=False), flush=True)
+          PY

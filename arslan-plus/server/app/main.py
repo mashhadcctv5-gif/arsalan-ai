@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -340,6 +341,7 @@ async def model_analysis(
     horizon: int = Query(3, ge=1, le=12),
     neutral_threshold: float = Query(0.002, gt=0.0, le=0.05),
     stop_loss_atr: float = Query(1.5, ge=0.5, le=3.0),
+    entry_confidence_threshold: float | None = Query(None, ge=0.40, le=0.90),
 ):
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
@@ -351,7 +353,8 @@ async def model_analysis(
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days)
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
-        symbol=symbol, fee_bps_per_side=1.0, stop_loss_atr=stop_loss_atr,
+        symbol=symbol, fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr,
+        entry_confidence_threshold=entry_confidence_threshold,
     )
     return {
         "symbol": symbol,
@@ -362,6 +365,10 @@ async def model_analysis(
         "requested_days": days,
         "effective_days": effective_days,
         "actual_candle_count": len(candles),
+        "evaluation_parameters": {"horizon": horizon, "neutral_threshold": neutral_threshold,
+                                  "stop_loss_atr": stop_loss_atr,
+                                  "entry_confidence_threshold": entry_confidence_threshold,
+                                  "confidence_threshold_selection": "auto_inner_fold_grid" if entry_confidence_threshold is None else "fixed"},
         "as_of": candles[-1]["timestamp"],
         "model": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -375,7 +382,7 @@ async def historical_backtest(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
     days: int = Query(90, ge=7, le=180),
-    fee_bps: float = Query(1.0, ge=0.0, le=100.0),
+    fee_bps: float = Query(5.0, ge=0.0, le=100.0),
     slippage_bps: float | None = Query(None, ge=0.0, le=100.0),
 ):
     symbol = symbol.upper()
@@ -383,7 +390,7 @@ async def historical_backtest(
         raise HTTPException(status_code=400, detail="Invalid symbol format")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
-    # Default execution-cost profile: 0.01% fee per side; estimated slippage
+    # Default execution-cost profile: 0.05% fee per side; estimated slippage
     # is 0.03% per side for BTC and 0.05% per side for DOGE, ZEC, and PEPE.
     # An explicit slippage_bps query parameter overrides the asset profile.
     if slippage_bps is None:
@@ -476,7 +483,7 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=0.002,
-        artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=1.0,
+        artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=5.0,
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
@@ -532,7 +539,21 @@ async def _learning_loop():
 @app.on_event("startup")
 async def start_learning_loop():
     global _learning_task
+    # Persistent background training requires durable storage for candidate artifacts.
+    # Ephemeral Railway sandboxes have no mounted volume, so keep them available for
+    # isolated on-demand research instead of training every configured asset at startup.
+    volume_path = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    has_persistent_volume = bool(
+        os.getenv("RAILWAY_VOLUME_ID")
+        and volume_path
+        and os.path.ismount(volume_path)
+    )
+    if not has_persistent_volume:
+        _learning_runtime["enabled"] = False
+        _learning_runtime["state"] = "disabled_ephemeral_without_persistent_volume"
+        return
     if _learning_task is None or _learning_task.done():
+        _learning_runtime["enabled"] = True
         _learning_task = asyncio.create_task(_learning_loop())
 
 

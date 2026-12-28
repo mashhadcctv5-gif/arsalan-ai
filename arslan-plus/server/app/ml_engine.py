@@ -8,7 +8,7 @@ import re
 import joblib
 
 import numpy as np
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier, VotingClassifier
+from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier, VotingClassifier, HistGradientBoostingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss
@@ -188,6 +188,53 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float):
     return np.asarray(rows, dtype=float), np.asarray(labels, dtype=int), indices, regimes
 
 
+class RegimeAdaptiveRuleClassifier:
+    """Causal, deterministic trend/range rule used as a benchmark candidate."""
+    def fit(self, X, y):
+        self.classes_ = np.asarray([-1, 0, 1], dtype=int)
+        return self
+
+    def predict_proba(self, X):
+        values = np.asarray(X, dtype=float)
+        rsi = np.nan_to_num(values[:, 7], nan=50.0)
+        regime_bull = np.nan_to_num(values[:, 12], nan=0.0)
+        regime_bear = np.nan_to_num(values[:, 13], nan=0.0)
+        regime_range = np.nan_to_num(values[:, 14], nan=0.0)
+        regime_high_vol = np.nan_to_num(values[:, 15], nan=0.0)
+        regime_transition = np.nan_to_num(values[:, 16], nan=0.0)
+        trend_score = (
+            0.38 * np.tanh(np.nan_to_num(values[:, 11], nan=0.0) / 0.008)
+            + 0.24 * np.tanh(np.nan_to_num(values[:, 6], nan=0.0) / 0.004)
+            + 0.16 * np.tanh(np.nan_to_num(values[:, 20], nan=0.0) / 0.004)
+            + 0.12 * np.tanh(np.nan_to_num(values[:, 17], nan=0.0) / 0.015)
+            + 0.10 * np.tanh(np.nan_to_num(values[:, 18], nan=0.0) / 0.025)
+        )
+        range_position = np.clip(
+            np.nan_to_num(values[:, 23], nan=0.0) /
+            np.maximum(np.nan_to_num(values[:, 23] - values[:, 22], nan=1.0), 1e-8),
+            0.0, 1.0,
+        )
+        mean_reversion_score = (
+            -0.58 * np.tanh((rsi - 50.0) / 16.0)
+            -0.42 * np.tanh((range_position - 0.5) * 3.0)
+        )
+        trend_regime = (regime_bull + regime_bear) > 0.5
+        range_regime = regime_range > 0.5
+        score = np.where(trend_regime, trend_score, np.where(range_regime, mean_reversion_score, 0.0))
+        score = np.clip(score, -1.0, 1.0)
+        # Stand aside in high-volatility and transition regimes until a cleaner setup appears.
+        score = np.where((regime_high_vol > 0.5) | (regime_transition > 0.5), 0.0, score)
+        strength = np.abs(score)
+        directional = 0.34 + 0.35 * strength
+        neutral = 0.55 - 0.25 * strength
+        other = np.maximum(1.0 - directional - neutral, 1e-6)
+        total = directional + neutral + other
+        down = np.where(score < 0, directional, other) / total
+        up = np.where(score > 0, directional, other) / total
+        flat = neutral / total
+        return np.column_stack([down, flat, up])
+
+
 def _models():
     return {
         "logistic_regression": Pipeline([
@@ -210,6 +257,18 @@ def _models():
             ("imputer", SimpleImputer(strategy="median")),
             ("model", ExtraTreesClassifier(n_estimators=20, max_depth=8, min_samples_leaf=5,
                                            class_weight="balanced", random_state=42, n_jobs=1)),
+        ]),
+        "hist_gradient_boosting": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", HistGradientBoostingClassifier(
+                max_iter=120, learning_rate=0.05, max_leaf_nodes=15,
+                min_samples_leaf=40, l2_regularization=1.0,
+                class_weight="balanced", random_state=42,
+            )),
+        ]),
+        "regime_adaptive_rule": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", RegimeAdaptiveRuleClassifier()),
         ]),
         "soft_voting_ensemble": Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
@@ -236,7 +295,7 @@ def _models():
 
 
 
-def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None):
+def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, barrier_threshold, stop_loss_atr, regimes=None, allowed_regimes=None, max_index=None, entry_confidence_threshold=ENTRY_CONFIDENCE_THRESHOLD):
     close = np.asarray([float(v["close"]) for v in candles])
     high = np.asarray([float(v["high"]) for v in candles])
     low = np.asarray([float(v["low"]) for v in candles])
@@ -253,7 +312,7 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         side = -1 if k == 0 else (0 if k == 1 else 1)
         if side and conf > BOLD_CONFIDENCE_THRESHOLD:
             bold += 1
-        if not side or conf < ENTRY_CONFIDENCE_THRESHOLD or idx <= next_free:
+        if not side or conf < float(entry_confidence_threshold) or idx <= next_free:
             continue
         if allowed is not None and regime not in allowed:
             continue
@@ -334,10 +393,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        neutral_threshold: float = 0.002,
                        artifact_path: str | None = None,
                        symbol: str = "BTCUSDT",
-                       fee_bps_per_side: float = 1.0,
+                       fee_bps_per_side: float = 5.0,
                        slippage_bps_per_side: float | None = None,
                        cost_buffer_bps: float = 2.0,
-                        stop_loss_atr: float = 1.5) -> dict[str, Any]:
+                        stop_loss_atr: float = 1.5,
+                       entry_confidence_threshold: float | None = None) -> dict[str, Any]:
     if len(candles) < 220:
         return {"status": "insufficient_history", "required_candles": 220,
                 "received_candles": len(candles), "decision": "WAIT"}
@@ -351,6 +411,13 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         float(neutral_threshold),
         (round_trip_cost_bps + float(cost_buffer_bps)) / 10_000.0,
     )
+    confidence_candidates = (
+        [float(entry_confidence_threshold)]
+        if entry_confidence_threshold is not None
+        else [0.45, 0.48, 0.52, 0.56, 0.60, 0.65]
+    )
+    if any(value < 0.40 or value > 0.90 for value in confidence_candidates):
+        raise ValueError("entry confidence thresholds must be between 0.40 and 0.90")
     x, y, indices, regimes = _dataset(candles, horizon, cost_aware_threshold)
     if len(x) < 150 or len(np.unique(y)) < 2:
         return {"status": "insufficient_class_diversity", "samples": len(x),
@@ -418,6 +485,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                         cost_aware_threshold, stop_loss_atr,
                         regimes[validation_start:validation_end],
                         max_index=int(indices[validation_end - 1]),
+                        entry_confidence_threshold=confidence_candidates[0],
                     ),
                 })
                 details.append({
@@ -436,6 +504,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 candles, fold_indices, observed_probabilities, horizon,
                 float(fee_bps_per_side), float(slippage_bps_per_side),
                 cost_aware_threshold, stop_loss_atr, fold_regimes,
+                entry_confidence_threshold=confidence_candidates[0],
             )
             reports[name] = {
                 "oof_trading": trading,
@@ -460,7 +529,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     per_regime[regime_name] = {"samples": int(mask.sum()), "status": "insufficient_samples"}
             reports[name]["per_regime"] = per_regime
             fold_details[name] = details
-            fold_probability_cache[name] = fold_probabilities[2]
+            fold_probability_cache[name] = fold_probabilities
             fitted[name] = float(reports[name]["log_loss"])
         except Exception as exc:
             reports[name] = {
@@ -477,6 +546,72 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         }
 
     # Folds 1-2 are inner selection data; fold 3 is the later untouched approval holdout.
+    def fold_trading(model_name, fold_number, threshold, allowed_regimes=None, stop_loss=stop_loss_atr):
+        start = int(fold_edges[fold_number])
+        end = int(fold_edges[fold_number + 1])
+        return _oof_trade_metrics(
+            candles, indices[start:end], fold_probability_cache[model_name][fold_number],
+            horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
+            cost_aware_threshold, stop_loss, regimes[start:end], allowed_regimes,
+            max_index=int(indices[end - 1]),
+            entry_confidence_threshold=float(threshold),
+        )
+
+    threshold_selection_reports = {}
+    selected_thresholds = {}
+    selected_stop_losses = {}
+    stop_loss_candidates = [1.0, 1.5, 2.0]
+    for model_name in fitted:
+        candidate_reports = {}
+        for threshold in confidence_candidates:
+            for candidate_stop in stop_loss_candidates:
+                inner_parts = [
+                    fold_trading(model_name, fold, threshold, stop_loss=candidate_stop)
+                    for fold in (0, 1)
+                ]
+                trades = sum(int(part.get("trades", 0)) for part in inner_parts)
+                wins = sum(int(part.get("wins", 0)) for part in inner_parts)
+                gross_profit = sum(float(part.get("gross_profit", 0.0)) for part in inner_parts)
+                gross_loss = sum(float(part.get("gross_loss", 0.0)) for part in inner_parts)
+                net_return = float(np.prod([1.0 + float(part.get("net_total_return", 0.0)) for part in inner_parts]) - 1.0)
+                win_rate = float(wins / trades) if trades else None
+                profit_factor = gross_profit / gross_loss if gross_loss > 0 else None
+                key = f"{threshold}|{candidate_stop}"
+                candidate_reports[key] = {
+                    "trades": trades, "wins": wins, "win_rate": win_rate,
+                    "net_total_return": net_return, "profit_factor": profit_factor,
+                }
+        def candidate_score(key):
+            metrics = candidate_reports[key]
+            trades = int(metrics["trades"])
+            win_rate = float(metrics["win_rate"] or 0.0)
+            net_return = float(metrics["net_total_return"])
+            profit_factor = float(metrics["profit_factor"] or 0.0)
+            quality = win_rate >= 0.51 and net_return > 0.0 and profit_factor >= 1.20
+            return (1 if trades >= 30 else 0, 1 if quality and trades >= 30 else 0,
+                    trades if trades >= 30 else 0, net_return, profit_factor, win_rate)
+        selected_key = max(candidate_reports, key=candidate_score)
+        selected_threshold, selected_stop = (float(v) for v in selected_key.split("|"))
+        selected_thresholds[model_name] = selected_threshold
+        selected_stop_losses[model_name] = selected_stop
+        threshold_selection_reports[model_name] = {
+            "selected_threshold": selected_threshold,
+            "selected_stop_loss_atr": selected_stop,
+            "candidates": candidate_reports,
+            "selection_source": "inner_folds_1_and_2_only",
+        }
+        for fold_number in range(3):
+            reports[model_name]["fold_metrics"][fold_number]["oof_trading"] = fold_trading(
+                model_name, fold_number, selected_threshold, stop_loss=selected_stop
+            )
+        all_probabilities = np.vstack(fold_probability_cache[model_name])
+        reports[model_name]["oof_trading"] = _oof_trade_metrics(
+            candles, fold_indices, all_probabilities, horizon,
+            float(fee_bps_per_side), float(slippage_bps_per_side),
+            cost_aware_threshold, selected_stop, fold_regimes,
+            entry_confidence_threshold=selected_threshold,
+        )
+
     def aggregate_inner_trading(model_name):
         inner = [reports[model_name]["fold_metrics"][i]["oof_trading"] for i in (0, 1)]
         trades = sum(int(v.get("trades", 0)) for v in inner)
@@ -522,7 +657,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     inner_scores = {name: aggregate_inner_trading(name) for name in fitted}
     def inner_trading_score(model_name):
         trade = inner_scores[model_name]
-        has_minimum_activity = int(trade.get("trades", 0)) >= 10
+        has_minimum_activity = int(trade.get("trades", 0)) >= 30
         return (
             1 if has_minimum_activity else 0,
             float(trade.get("net_total_return", 0.0)),
@@ -530,13 +665,16 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             float(reports[model_name]["fold_metrics"][0]["balanced_accuracy"]),
         )
     winner = max(fitted, key=inner_trading_score)
+    selected_entry_confidence_threshold = selected_thresholds[winner]
+    selected_stop_loss_atr = selected_stop_losses[winner]
     final_model = _models()[winner]
     final_model.fit(x, y)
+    final_model.entry_confidence_threshold = float(selected_entry_confidence_threshold)
     winner_report = reports[winner]
     inner_regime_stats = aggregate_inner_regimes(winner)
     selected_regimes = [
         name for name, stats in inner_regime_stats.items()
-        if int(stats.get("trades", 0)) >= 10
+        if int(stats.get("trades", 0)) >= 30
         and float(stats.get("win_rate") or 0.0) >= 0.55
         and float(stats.get("net_total_return", 0.0)) > 0.0
         and isinstance(stats.get("profit_factor"), (int, float))
@@ -546,11 +684,12 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         holdout_start, holdout_end = int(fold_edges[2]), int(fold_edges[3])
         winner_report["fold_metrics"][2]["oof_trading"] = _oof_trade_metrics(
             candles, indices[holdout_start:holdout_end],
-            fold_probability_cache[winner],
+            fold_probability_cache[winner][2],
             horizon, float(fee_bps_per_side), float(slippage_bps_per_side),
-            cost_aware_threshold, stop_loss_atr,
+            cost_aware_threshold, selected_stop_loss_atr,
             regimes[holdout_start:holdout_end], selected_regimes,
             max_index=int(indices[holdout_end - 1]),
+            entry_confidence_threshold=selected_entry_confidence_threshold,
         )
     outer_holdout = winner_report["fold_metrics"][2]
     candidate_balanced_accuracy = float(outer_holdout["balanced_accuracy"])
@@ -596,6 +735,13 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "log_loss": candidate_log_loss,
         },
         "selection_method": "best_aggregated_inner_folds_net_trading_return_then_untouched_outer_holdout",
+        "selected_entry_confidence_threshold": float(selected_entry_confidence_threshold),
+        "selected_stop_loss_atr": float(selected_stop_loss_atr),
+        "confidence_threshold_selection": {
+            "method": "inner_fold_grid_search" if entry_confidence_threshold is None else "fixed_user_supplied",
+            "candidate_thresholds": confidence_candidates,
+            "selected_by_model": threshold_selection_reports,
+        },
         "selection_folds": [1, 2],
         "approval_fold": 3,
         "selected_regimes": selected_regimes or list(REGIME_NAMES),
@@ -649,7 +795,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
     regime_eligible = not selected_regimes or latest_regime in selected_regimes
-    decision = direction.upper() if gate_passed and regime_eligible and confidence >= ENTRY_CONFIDENCE_THRESHOLD and direction != "neutral" else "WAIT"
+    decision = direction.upper() if gate_passed and regime_eligible and confidence >= float(entry_confidence_threshold) and direction != "neutral" else "WAIT"
     confidence_tier = (
         "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD
         else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL")
@@ -666,7 +812,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             "slippage_bps_per_side": float(slippage_bps_per_side),
             "round_trip_cost_bps": round_trip_cost_bps,
             "cost_buffer_bps": float(cost_buffer_bps),
-            "stop_loss_atr": float(stop_loss_atr),
+            "stop_loss_atr": float(selected_stop_loss_atr),
             "label_method": "first_touch_symmetric_max_1.5_ATR_or_cost_aware_neutral_band_with_conservative_same_candle_tie",
             "expiry_fallback": "cost_adjusted_close_return",
         },
@@ -692,7 +838,7 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         "confidence_percent": round(confidence * 100.0, 2),
         "confidence_tier": confidence_tier,
         "confidence_thresholds": {
-            "entry_minimum": ENTRY_CONFIDENCE_THRESHOLD,
+            "entry_minimum": float(selected_entry_confidence_threshold),
             "bold_strictly_above": BOLD_CONFIDENCE_THRESHOLD,
         },
         "decision": decision,
@@ -766,7 +912,8 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
     probabilities = {CLASS_NAMES[int(c)]: float(p) for c, p in zip(classes, probabilities_array)}
     direction = max(probabilities, key=probabilities.get)
     confidence = probabilities[direction]
-    decision = direction.upper() if direction != "neutral" and confidence >= ENTRY_CONFIDENCE_THRESHOLD else "WAIT"
+    artifact_threshold = float(getattr(model, "entry_confidence_threshold", ENTRY_CONFIDENCE_THRESHOLD))
+    decision = direction.upper() if direction != "neutral" and confidence >= artifact_threshold else "WAIT"
     return {
         "status": "loaded_validated_artifact",
         "horizon_candles": int(re.search(r"_h(\d+)_", Path(artifact_path).name).group(1)) if re.search(r"_h(\d+)_", Path(artifact_path).name) else 3,
@@ -774,6 +921,7 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
         "predicted_class": direction,
         "confidence": confidence,
         "confidence_percent": round(confidence * 100.0, 2),
+        "entry_confidence_threshold": artifact_threshold,
         "confidence_tier": "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL"),
         "probabilities": probabilities,
         "market_regime": regime,
