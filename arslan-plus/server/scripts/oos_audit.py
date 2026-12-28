@@ -15,7 +15,7 @@ HORIZONS = {"BTCUSDT": 6, "DOGEUSDT": 6, "ZECUSDT": 3, "PEPEUSDT": 3}
 
 async def main() -> None:
     symbol, candles, provider, primary_error = await _get_learning_data(
-        SYMBOL, "15m", 270
+        SYMBOL, "15m", 520
     )
     if len(candles) < 400:
         raise RuntimeError(
@@ -38,7 +38,7 @@ async def main() -> None:
     payload = {
         "symbol": symbol,
         "timeframe": "15m",
-        "requested_days": 270,
+        "requested_days": 520,
         "actual_candles": len(candles),
         "first_candle_timestamp": candles[0]["timestamp"] if candles else None,
         "last_candle_timestamp": candles[-1]["timestamp"] if candles else None,
