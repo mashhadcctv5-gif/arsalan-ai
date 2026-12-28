@@ -578,7 +578,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                 temperature = best_temperature
 
             adjusted_fold_probabilities = [
-                _apply_temperature(probabilities, temperature) for probabilities in calibrated_fold_probabilities
+                fold_probabilities[0],
+                *[
+                    _apply_temperature(probabilities, temperature)
+                    for probabilities in calibrated_fold_probabilities[1:]
+                ],
             ]
             platt_calibrator_cache[name] = platt_calibrators
             observed_y = np.concatenate(fold_y)
@@ -587,12 +591,16 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
             # Choose the entry-confidence cutoff on inner folds only. Prefer
             # thresholds that meet all trading gates before optimizing return.
             inner_max_index = int(indices[fold_edges[2] - 1])
+            fold2_start = int(fold_edges[1] - fold_edges[0])
+            fold2_end = int(fold_edges[2] - fold_edges[0])
             threshold_candidates = []
             for candidate_threshold in (0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70):
                 candidate_trade = _oof_trade_metrics(
-                    candles, fold_indices, observed_probabilities, horizon,
+                    candles, fold_indices[fold2_start:fold2_end],
+                    adjusted_fold_probabilities[1], horizon,
                     float(fee_bps_per_side), float(slippage_bps_per_side),
-                    cost_aware_threshold, stop_loss_atr, fold_regimes,
+                    cost_aware_threshold, stop_loss_atr,
+                    fold_regimes[fold2_start:fold2_end],
                     max_index=inner_max_index, confidence_threshold=candidate_threshold,
                     target_atr=target_atr,
                 )
@@ -639,9 +647,11 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                     ),
                 })
             trading = _oof_trade_metrics(
-                candles, fold_indices, observed_probabilities, horizon,
+                candles, fold_indices[fold2_start:fold2_end],
+                adjusted_fold_probabilities[1], horizon,
                 float(fee_bps_per_side), float(slippage_bps_per_side),
-                cost_aware_threshold, stop_loss_atr, fold_regimes,
+                cost_aware_threshold, stop_loss_atr,
+                fold_regimes[fold2_start:fold2_end],
                 max_index=inner_max_index,
                 confidence_threshold=entry_confidence_threshold,
                 target_atr=target_atr,
@@ -691,7 +701,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
 
     # Folds 1-2 are inner selection data; fold 3 is the later untouched approval holdout.
     def aggregate_inner_trading(model_name):
-        inner = [reports[model_name]["fold_metrics"][i]["oof_trading"] for i in (0, 1)]
+        # Fold 1 trains calibration; only fold 2 is eligible for model selection.
+        inner = [reports[model_name]["fold_metrics"][1]["oof_trading"]]
         trades = sum(int(v.get("trades", 0)) for v in inner)
         wins = sum(int(v.get("wins", 0)) for v in inner)
         gross_profit = sum(float(v.get("gross_profit", 0.0)) for v in inner)
@@ -708,9 +719,9 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
         }
 
     def aggregate_inner_regimes(model_name):
+        # Fold 1 trains calibration; only fold 2 is eligible for model selection.
         inner_by_fold = [
-            reports[model_name]["fold_metrics"][i]["oof_trading"].get("by_regime", {})
-            for i in (0, 1)
+            reports[model_name]["fold_metrics"][1]["oof_trading"].get("by_regime", {})
         ]
         aggregate = {}
         for regime_name in REGIME_NAMES:
