@@ -23,7 +23,7 @@ jobs:
         symbol: [BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT]
     env:
       SYMBOL: ${{ matrix.symbol }}
-      PYTHONPATH: arslan-plus/server
+      PYTHONPATH: .
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
