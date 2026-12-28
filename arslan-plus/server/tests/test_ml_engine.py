@@ -34,3 +34,18 @@ def test_dataset_uses_configured_asymmetric_take_profit():
 
     assert indices[0] == 384
     assert labels[0] == 1
+
+
+def test_dataset_treats_same_candle_barrier_collision_as_stop_loss():
+    candles = _flat_candles()
+    candles[385]["high"] = 101.2
+    candles[385]["low"] = 98.8
+
+    _, labels, indices, _ = _dataset(
+        candles, horizon=1, threshold=0.001,
+        stop_loss_atr=1.0, target_atr=1.0,
+    )
+
+    assert indices[0] == 384
+    # The execution simulator resolves an ambiguous bar conservatively as a stop.
+    assert labels[0] == -1
