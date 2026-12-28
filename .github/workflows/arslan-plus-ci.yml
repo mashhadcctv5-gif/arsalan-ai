@@ -31,4 +31,4 @@ jobs:
         run: python -m compileall -q app tests
       - name: Run ML regression tests
         working-directory: arslan-plus/server
-        run: pytest -q tests
+        run: PYTHONPATH=. pytest -q tests
