@@ -63,7 +63,7 @@ def test_oos_execution_fills_gap_through_stop_at_observed_open():
         candles,
         indices=[384],
         probs=np.asarray([[0.05, 0.05, 0.90]]),
-        horizon=1,
+        horizon=2,
         fee_bps=5.0,
         slippage_bps=3.0,
         barrier_threshold=0.001,
@@ -86,7 +86,7 @@ def test_dataset_labels_gap_through_stop_as_loss():
     candles[385]["close"] = 98.5
 
     _, labels, indices, _ = _dataset(
-        candles, horizon=1, threshold=0.001,
+        candles, horizon=2, threshold=0.001,
         stop_loss_atr=1.0, target_atr=1.0,
     )
 
