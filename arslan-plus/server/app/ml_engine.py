@@ -316,6 +316,15 @@ def _oof_trade_metrics(candles, indices, probs, horizon, fee_bps, slippage_bps, 
         end_i = entry_i + horizon - 1
         exit_i, exit_price, reason = end_i, float(close[end_i]), "time"
         for j in range(entry_i, end_i+1):
+            # Opening gaps execute at the observed open, not at an unreachable
+            # stop/target price. This is conservative for adverse gaps.
+            bar_open = float(opn[j])
+            if (side > 0 and bar_open <= sl) or (side < 0 and bar_open >= sl):
+                exit_i, exit_price, reason = j, bar_open, "gap_stop"
+                break
+            if (side > 0 and bar_open >= tp) or (side < 0 and bar_open <= tp):
+                exit_i, exit_price, reason = j, bar_open, "gap_target"
+                break
             take = high[j] >= tp if side > 0 else low[j] <= tp
             stop = low[j] <= sl if side > 0 else high[j] >= sl
             if take and stop:
