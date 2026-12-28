@@ -80,10 +80,10 @@ def test_oos_execution_fills_gap_through_stop_at_observed_open():
 
 def test_dataset_labels_gap_through_stop_as_loss():
     candles = _flat_candles()
-    candles[385]["open"] = 98.5
-    candles[385]["high"] = 99.0
-    candles[385]["low"] = 98.0
-    candles[385]["close"] = 98.5
+    candles[386]["open"] = 98.5
+    candles[386]["high"] = 99.0
+    candles[386]["low"] = 98.0
+    candles[386]["close"] = 98.5
 
     _, labels, indices, _ = _dataset(
         candles, horizon=2, threshold=0.001,
