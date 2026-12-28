@@ -1,6 +1,6 @@
 import numpy as np
 
-from app.ml_engine import _dataset
+from app.ml_engine import _dataset, _oof_trade_metrics
 
 
 def _flat_candles(count=410):
@@ -49,3 +49,29 @@ def test_dataset_treats_same_candle_barrier_collision_as_stop_loss():
     assert indices[0] == 384
     # The execution simulator resolves an ambiguous bar conservatively as a stop.
     assert labels[0] == -1
+
+
+
+def test_oos_execution_fills_gap_through_stop_at_observed_open():
+    candles = _flat_candles()
+    candles[385]["open"] = 98.5
+    candles[385]["high"] = 99.0
+    candles[385]["low"] = 98.0
+    candles[385]["close"] = 98.5
+
+    metrics = _oof_trade_metrics(
+        candles,
+        indices=[384],
+        probs=np.asarray([[0.05, 0.05, 0.90]]),
+        horizon=1,
+        fee_bps=5.0,
+        slippage_bps=3.0,
+        barrier_threshold=0.001,
+        stop_loss_atr=1.0,
+        target_atr=1.0,
+    )
+
+    # Long entry is 100; the stop is 99, but the next bar opens at 98.5.
+    # A fill at the stop would understate the loss by 50 bps.
+    assert metrics["trades"] == 1
+    assert np.isclose(metrics["net_total_return"], (98.5 / 100.0 - 1.0) - 0.0016)
