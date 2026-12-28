@@ -205,7 +205,8 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float,
         for j in range(i + 1, i + horizon + 1):
             hit_up, hit_down = high[j] >= upper, low[j] <= lower
             if hit_up and hit_down:
-                outcome = 0
+                # Match execution accounting: ambiguous same-candle barriers assume stop-loss first.
+                outcome = -1
                 break
             if hit_up:
                 outcome = 1
