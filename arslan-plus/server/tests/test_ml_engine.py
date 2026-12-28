@@ -54,10 +54,10 @@ def test_dataset_treats_same_candle_barrier_collision_as_stop_loss():
 
 def test_oos_execution_fills_gap_through_stop_at_observed_open():
     candles = _flat_candles()
-    candles[385]["open"] = 98.5
-    candles[385]["high"] = 99.0
-    candles[385]["low"] = 98.0
-    candles[385]["close"] = 98.5
+    candles[386]["open"] = 98.5
+    candles[386]["high"] = 99.0
+    candles[386]["low"] = 98.0
+    candles[386]["close"] = 98.5
 
     metrics = _oof_trade_metrics(
         candles,
@@ -71,7 +71,7 @@ def test_oos_execution_fills_gap_through_stop_at_observed_open():
         target_atr=1.0,
     )
 
-    # Long entry is 100; the stop is 99, but the next bar opens at 98.5.
+    # Entry is at candle 385 open=100; candle 386 gaps below the 99 stop.
     # A fill at the stop would understate the loss by 50 bps.
     assert metrics["trades"] == 1
     assert np.isclose(metrics["net_total_return"], (98.5 / 100.0 - 1.0) - 0.0016)
