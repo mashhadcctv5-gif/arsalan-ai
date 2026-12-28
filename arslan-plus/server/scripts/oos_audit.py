@@ -13,6 +13,9 @@ SYMBOL = os.environ["SYMBOL"].upper()
 TIMEFRAME = os.environ.get("TIMEFRAME", "15m")
 DAYS = int(os.environ.get("DAYS", "520"))
 REGIME_FILTER = os.environ.get("REGIME_FILTER", "false").lower() in ("1", "true", "yes")
+STOP_LOSS_ATR = float(os.environ.get("STOP_LOSS_ATR", "2.0"))
+TARGET_ATR = float(os.environ.get("TARGET_ATR", "1.0"))
+RISK_PROFILE = os.environ.get("RISK_PROFILE", "baseline_sl2_tp1")
 HORIZONS = {"BTCUSDT": 6, "DOGEUSDT": 6, "ZECUSDT": 3, "PEPEUSDT": 3}
 
 
@@ -24,13 +27,16 @@ async def main() -> None:
         raise RuntimeError(
             f"Insufficient historical candles for a meaningful OOS run: {len(candles)}"
         )
+    fee_bps = 5.0
+    slippage_bps = 3.0 if symbol == "BTCUSDT" else 5.0
     result = train_walk_forward(
         candles,
         horizon=HORIZONS[SYMBOL],
         symbol=symbol,
-        fee_bps_per_side=5.0,
-        stop_loss_atr=2.0,
-        target_atr=1.0,
+        fee_bps_per_side=fee_bps,
+        slippage_bps_per_side=slippage_bps,
+        stop_loss_atr=STOP_LOSS_ATR,
+        target_atr=TARGET_ATR,
         regime_filter=REGIME_FILTER,
     )
     if result.get("status") != "evaluated":
@@ -40,6 +46,7 @@ async def main() -> None:
         )
     payload = {
         "symbol": symbol,
+        "risk_profile": RISK_PROFILE,
         "timeframe": TIMEFRAME,
         "requested_days": DAYS,
         "actual_candles": len(candles),
@@ -49,18 +56,19 @@ async def main() -> None:
         "primary_error": primary_error,
         "horizon": HORIZONS[SYMBOL],
         "costs": {
-            "fee_bps_per_side": 5.0,
-            "slippage_bps_per_side": 3.0 if symbol == "BTCUSDT" else 5.0,
-            "stop_loss_atr": 2.0,
-            "target_atr": 1.0,
+            "fee_bps_per_side": fee_bps,
+            "slippage_bps_per_side": slippage_bps,
+            "stop_loss_atr": STOP_LOSS_ATR,
+            "target_atr": TARGET_ATR,
         },
         "result": result,
     }
-    output = Path(f"oos-{symbol}.json")
+    output = Path(f"oos-{symbol}-{RISK_PROFILE}.json")
     output.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     gate = result.get("model_gate", {})
     print(json.dumps({
         "symbol": symbol,
+        "risk_profile": RISK_PROFILE,
         "provider": provider,
         "candles": len(candles),
         "status": result.get("status"),
