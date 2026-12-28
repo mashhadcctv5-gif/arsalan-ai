@@ -203,9 +203,18 @@ def _dataset(candles: list[dict[str, Any]], horizon: int, threshold: float,
         upper, lower = entry + target_dist, entry - stop_dist
         outcome = 0
         for j in range(i + 1, i + horizon + 1):
+            # Keep labels consistent with execution: a gap through a barrier
+            # is resolved at the observed open before intrabar high/low checks.
+            bar_open = float(opn[j])
+            if (bar_open >= upper):
+                outcome = 1
+                break
+            if (bar_open <= lower):
+                outcome = -1
+                break
             hit_up, hit_down = high[j] >= upper, low[j] <= lower
             if hit_up and hit_down:
-                # Match execution accounting: ambiguous same-candle barriers assume stop-loss first.
+                # Ambiguous intrabar ordering is resolved as stop-loss first.
                 outcome = -1
                 break
             if hit_up:
