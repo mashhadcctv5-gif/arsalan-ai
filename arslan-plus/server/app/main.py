@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -267,7 +268,7 @@ def active_assets():
 
 
 def _latest_model_artifact(symbol: str, timeframe: str = PRIMARY_TIMEFRAME) -> Path | None:
-    folder = Path("/data/models/candidates")
+    folder = Path(os.getenv("ARSLAN_DATA_DIR", "/data")) / "models" / "candidates"
     candidates = sorted(folder.glob(f"{symbol}_{timeframe}_*.joblib"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
     # Ignore persistent-volume artifacts trained with the obsolete feature schema.
     return next((candidate for candidate in candidates if is_compatible_artifact(str(candidate))), None)
@@ -490,7 +491,9 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
     outcomes = await asyncio.to_thread(settle_signal_predictions, symbol, timeframe, candles)
     horizon = LEARNING_HORIZON_BY_SYMBOL.get(symbol, 3)
-    artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
+    artifact_dir = Path(os.getenv("ARSLAN_DATA_DIR", "/data")) / "models" / "candidates"
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    artifact_path = str(artifact_dir / f"{symbol}_{timeframe}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib")
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=0.002,
         artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=5.0,
@@ -549,6 +552,10 @@ async def _learning_loop():
 @app.on_event("startup")
 async def start_learning_loop():
     global _learning_task
+    if os.getenv("ARSLAN_AUTO_LEARNING", "1").strip().lower() in {"0", "false", "no", "off"}:
+        _learning_runtime["enabled"] = False
+        _learning_runtime["state"] = "manual_only"
+        return
     if _learning_task is None or _learning_task.done():
         _learning_task = asyncio.create_task(_learning_loop())
 
