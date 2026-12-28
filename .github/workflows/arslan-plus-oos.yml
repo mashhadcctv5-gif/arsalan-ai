@@ -36,7 +36,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Run 270-day walk-forward OOS audit
+      - name: Run 520-day walk-forward OOS audit
         working-directory: arslan-plus/server
         run: python scripts/oos_audit.py
       - name: Upload full audit report
