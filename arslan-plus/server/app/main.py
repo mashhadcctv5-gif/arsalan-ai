@@ -771,7 +771,7 @@ async def actionable_signal(
     timeframe: str = Query("15m"),
     provider: str = Query("auto"), providers: str | None = Query(None),
 ):
-    """Rule-based technical setup with explicit ATR risk levels; not an ML probability."""
+    """Provider-bound validated ML decision with technical confirmation and ATR risk levels."""
     mode = _normalize_provider_mode(provider, providers)
     symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, 500, mode)
     ind = calculate_indicators(candles)
