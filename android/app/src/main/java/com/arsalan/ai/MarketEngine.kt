@@ -12,10 +12,10 @@ data class MarketResult(val candles: List<Candle>, val source: String)
 data class Analysis(val signal: String, val probability: Double, val rsi: Double, val ema20: Double, val ema50: Double, val macd: Double, val atr: Double, val adx: Double, val plusDi: Double, val minusDi: Double, val donchianHigh: Double, val donchianLow: Double, val samples: Int)
 
 object MarketEngine {
-    fun load(context: Context, symbol: String, interval: String): MarketResult {
+    fun load(context: Context, symbol: String, interval: String, preferredSource: String = "AUTO"): MarketResult {
         val prefs = context.getSharedPreferences("arsalan_market_cache", Context.MODE_PRIVATE)
         val key = "${symbol}_${interval}"
-        try {
+        if (preferredSource != "Nobitex") try {
             val url = URL("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=$interval&limit=500")
             val conn = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 9000; readTimeout = 12000 }
             val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() }); conn.disconnect()
@@ -25,7 +25,7 @@ object MarketEngine {
             }
             if (rows.size > 30) { save(prefs, key, rows); return MarketResult(rows, "Binance") }
         } catch (_: Exception) { }
-        try {
+        if (preferredSource != "Binance") try {
             val pair = when (symbol) { "BTCUSDT" -> "BTCIRT"; "DOGEUSDT" -> "DOGEIRT"; "PEPEUSDT" -> "PEPEIRT"; "ZECUSDT" -> "ZECIRT"; else -> "" }
             if (pair.isNotEmpty()) {
                 val res = when (interval) { "5m" -> "5"; "15m" -> "15"; "1h" -> "60"; "4h" -> "240"; "1d" -> "D"; else -> "W" }
@@ -42,7 +42,7 @@ object MarketEngine {
             }
         } catch (_: Exception) { }
         val cached = read(prefs,key)
-        return MarketResult(cached, if (cached.isEmpty()) "داده در دسترس نیست" else "حافظه محلی (آفلاین)")
+        return MarketResult(cached, if (cached.isEmpty()) "داده در دسترس نیست" else "حافظه محلی (آفلاین؛ منبع انتخابی: $preferredSource)")
     }
     private fun save(p: android.content.SharedPreferences,k:String,rows:List<Candle>) {
         val a=JSONArray()
