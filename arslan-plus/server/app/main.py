@@ -143,7 +143,7 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
     if resolution is None:
         raise ValueError(f"Nobitex fallback does not support timeframe {timeframe}")
     now = int(datetime.now(timezone.utc).timestamp())
-    requested_countback = min(limit * 7 + 7, 5_000) if timeframe == "1w" else min(limit, 5_000)
+    requested_countback = min(limit * 7 + 7, 20_000) if timeframe == "1w" else min(limit, 20_000)
     page_size = min(500, requested_countback)
     collected: dict[int, dict[str, Any]] = {}
     async with httpx.AsyncClient(timeout=12.0) as client:
@@ -549,7 +549,7 @@ async def historical_backtest(
     if slippage_bps is None:
         slippage_bps = 3.0 if symbol == "BTCUSDT" else 5.0
     primary_error = None
-    nobitex_countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 5_000)
+    nobitex_countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
     if mode == "binance":
         candles = await _binance_history(symbol, timeframe, days)
         provider = "binance"
