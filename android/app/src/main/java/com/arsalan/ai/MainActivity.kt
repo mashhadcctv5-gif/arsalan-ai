@@ -21,6 +21,7 @@ class MainActivity : Activity() {
     private lateinit var signal: TextView
     private lateinit var confidence: TextView
     private lateinit var levels: TextView
+    private lateinit var targets: TextView
     private lateinit var indicators: TextView
     private lateinit var details: TextView
     private lateinit var refresh: Button
@@ -150,14 +151,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun decisionTargets(): TextView {
-        // The second column is the final child of the decision grid.
-        val root = (findViewById<View>(android.R.id.content) as android.view.ViewGroup).getChildAt(0) as ScrollView
-        val ll = root.getChildAt(0) as LinearLayout
-        val decision = ll.getChildAt(9) as LinearLayout
-        val grid = decision.getChildAt(4) as LinearLayout
-        return grid.getChildAt(1) as TextView
-    }
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16))
         setBackgroundColor(panel); background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(panel); setStroke(dp(1), Color.rgb(43, 60, 82)) }
