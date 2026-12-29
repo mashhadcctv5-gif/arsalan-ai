@@ -500,8 +500,8 @@ async def model_analysis(
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported market or timeframe")
-    # Respect Binance's 20,000-candle cap without silently falling back to a
-    # tiny Nobitex sample for shorter timeframes such as 5m.
+    # Respect Binance's 50,000-candle historical cap. Nobitex history is
+    # separately paginated and capped by its provider-specific request budget.
     max_window_days = max(7, int(50_000 * INTERVAL_MS[timeframe] / 86_400_000))
     effective_days = min(days, max_window_days)
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days, mode)
