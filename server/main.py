@@ -488,7 +488,11 @@ def calculate_risk(indicators, signal):
 
 def analyze_market(asset, timeframe, include_ml=True, provider_mode="binance"):
     try:
-        base_frame, selected_provider, provider_errors = get_market_candles(asset, timeframe, provider_mode=provider_mode)
+        # Fetch one canonical closed-candle snapshot for both technical and ML
+        # analysis so a provider fallback or a candle rollover cannot split inputs.
+        base_frame, selected_provider, provider_errors = get_market_candles(
+            asset, timeframe, limit=1000, provider_mode=provider_mode
+        )
         indicators = calculate_indicators(base_frame)
         base_decision = generate_signal(indicators)
 
@@ -507,8 +511,7 @@ def analyze_market(asset, timeframe, include_ml=True, provider_mode="binance"):
 
         # Dashboard cards and chart analysis must use the same technical + ML decision path.
         if include_ml:
-            ml_frame, _, _ = get_market_candles(asset, timeframe, limit=1000, provider_mode=provider_mode)
-            ml_result = analyze_with_ml(asset, timeframe, ml_frame, provider=selected_provider)
+            ml_result = analyze_with_ml(asset, timeframe, base_frame, provider=selected_provider)
         else:
             ml_result = {"status": "deferred_for_dashboard", "signal": "WAIT"}
 
@@ -571,7 +574,7 @@ def analyze_market(asset, timeframe, include_ml=True, provider_mode="binance"):
                     "close": float(row["close"]),
                     "volume": float(row["volume"]),
                 }
-                for _, row in base_frame.iterrows()
+                for _, row in base_frame.tail(250).iterrows()
             ],
             "indicators": {
                 "RSI": indicators["rsi"],
