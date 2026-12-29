@@ -11,6 +11,7 @@ import kotlin.math.min
 
 class CandleChartView(context: Context) : View(context) {
     private var data: List<Candle> = emptyList()
+    private var referenceData: List<Candle> = emptyList()
     private var entry: Double? = null
     private var stop: Double? = null
     private var target1: Double? = null
@@ -18,6 +19,7 @@ class CandleChartView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     fun setCandles(candles: List<Candle>) { data = candles.takeLast(90); invalidate() }
+    fun setReferenceCandles(candles: List<Candle>) { referenceData = candles.takeLast(90); invalidate() }
     fun setLevels(entryPrice: Double, stopPrice: Double, firstTarget: Double, secondTarget: Double) {
         entry = entryPrice; stop = stopPrice; target1 = firstTarget; target2 = secondTarget; invalidate()
     }
@@ -29,8 +31,9 @@ class CandleChartView(context: Context) : View(context) {
         for (i in 0..5) { val y = top + (bottom - top) * i / 5f; canvas.drawLine(left, y, right, y, paint) }
         if (data.size < 2) return
         val levelValues = listOfNotNull(entry, stop, target1, target2)
-        val minP = min(data.minOf { it.low }, levelValues.minOrNull() ?: data.minOf { it.low })
-        val maxP = max(data.maxOf { it.high }, levelValues.maxOrNull() ?: data.maxOf { it.high })
+        val refValues = referenceData.map { it.close }
+        val minP = min(data.minOf { it.low }, min(levelValues.minOrNull() ?: data.minOf { it.low }, refValues.minOrNull() ?: data.minOf { it.low }))
+        val maxP = max(data.maxOf { it.high }, max(levelValues.maxOrNull() ?: data.maxOf { it.high }, refValues.maxOrNull() ?: data.maxOf { it.high }))
         val range = max(1e-12, maxP - minP)
         fun mapY(p: Double) = bottom - ((p - minP) / range).toFloat() * (bottom - top)
         val slot = (right - left) / data.size
@@ -42,6 +45,16 @@ class CandleChartView(context: Context) : View(context) {
             canvas.drawLine(x, mapY(c.high), x, mapY(c.low), paint)
             val bodyTop = min(mapY(c.open), mapY(c.close)); val bodyBottom = max(mapY(c.open), mapY(c.close))
             canvas.drawRect(x - max(1.3f, slot * .29f), bodyTop, x + max(1.3f, slot * .29f), max(bodyTop + 1.5f, bodyBottom), paint)
+        }
+        if (referenceData.size > 1) {
+            val path = android.graphics.Path()
+            referenceData.forEachIndexed { i, candle ->
+                val x = left + (right-left) * i / (referenceData.size-1).toFloat()
+                val y = mapY(candle.close)
+                if (i == 0) path.moveTo(x,y) else path.lineTo(x,y)
+            }
+            paint.color = Color.argb(150, 244, 205, 92); paint.strokeWidth = 2f; paint.style = Paint.Style.STROKE; paint.pathEffect = null
+            canvas.drawPath(path, paint); paint.style = Paint.Style.FILL
         }
         drawLevel(canvas, left, right, ::mapY, entry, Color.rgb(100, 177, 255), "ورود")
         drawLevel(canvas, left, right, ::mapY, stop, Color.rgb(245, 91, 123), "حد ضرر")
