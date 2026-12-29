@@ -10,6 +10,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .ml_engine import train_walk_forward, predict_from_artifact, is_compatible_artifact
 from .indicator_engine import calculate_indicators
@@ -70,8 +71,14 @@ def _current_candle_open_ms(timeframe: str, now_ms: int | None = None) -> int:
 
 
 def _closed_candles(rows: list[dict[str, Any]], timeframe: str) -> list[dict[str, Any]]:
-    current_open = _current_candle_open_ms(timeframe)
-    return _validate_candles([row for row in rows if int(row["timestamp"]) < current_open])
+    # Provider candle opens can be timezone-aligned differently. A candle is
+    # closed only after its full interval has elapsed, independent of UTC grid.
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    interval_ms = INTERVAL_MS[timeframe]
+    return _validate_candles([
+        row for row in rows
+        if int(row["timestamp"]) + interval_ms <= now_ms
+    ])
 
 
 async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any]]:
@@ -176,10 +183,12 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
     rows = [collected[t] for t in sorted(collected)]
     if timeframe == "1w":
         weekly: dict[int, dict[str, Any]] = {}
+        tehran = ZoneInfo("Asia/Tehran")
         for row in rows:
-            dt = datetime.fromtimestamp(int(row["timestamp"]) / 1000, tz=timezone.utc)
+            dt = datetime.fromtimestamp(int(row["timestamp"]) / 1000, tz=timezone.utc).astimezone(tehran)
             monday = dt.date() - timedelta(days=dt.weekday())
-            bucket = int(datetime(monday.year, monday.month, monday.day, tzinfo=timezone.utc).timestamp() * 1000)
+            local_open = datetime(monday.year, monday.month, monday.day, tzinfo=tehran)
+            bucket = int(local_open.astimezone(timezone.utc).timestamp() * 1000)
             if bucket not in weekly:
                 weekly[bucket] = {
                     "timestamp": bucket, "open": row["open"], "high": row["high"],
