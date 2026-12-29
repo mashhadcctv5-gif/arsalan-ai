@@ -143,6 +143,46 @@ class ProviderIsolationTests(unittest.TestCase):
         self.assertEqual(monday.weekday(), 0)
         self.assertEqual((monday.hour, monday.minute), (0, 0))
 
+    def test_nobitex_history_pages_past_500_candle_limit(self):
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.pages = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def get(self, url, params):
+                page = int(params["page"])
+                self.pages.append(page)
+                start = (page - 1) * 500
+                count = 500 if page == 1 else 100
+                timestamps = [1_600_000_000 + (start + i) * 900 for i in range(count)]
+                return FakeResponse({
+                    "s": "ok", "t": timestamps,
+                    "o": [100.0] * count, "h": [102.0] * count,
+                    "l": [99.0] * count, "c": [101.0] * count,
+                    "v": [10.0] * count,
+                })
+
+        fake_client = FakeClient()
+        with patch.object(main.httpx, "AsyncClient", return_value=fake_client):
+            candles = asyncio.run(main._nobitex("BTCUSDT", "15m", 600))
+        self.assertEqual(len(candles), 600)
+        self.assertEqual(fake_client.pages, [1, 2])
+
     def test_explicit_provider_selection_does_not_fallback_to_other_exchange(self):
         candles = [
             {"timestamp": 1_800_000_000_000, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1},
