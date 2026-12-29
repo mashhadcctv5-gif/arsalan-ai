@@ -3,6 +3,8 @@ package com.arsalan.ai
 import android.app.Activity
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -11,6 +13,9 @@ import kotlin.math.max
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var isLoading = false
+    private val autoRefresh = object : Runnable { override fun run() { if (!isLoading && !isFinishing) loadMarket(); mainHandler.postDelayed(this, 5000) } }
     private val bg = Color.rgb(9, 18, 33)
     private val panel = Color.rgb(16, 29, 48)
     private val muted = Color.rgb(151, 169, 191)
@@ -167,7 +172,8 @@ class MainActivity : Activity() {
     }
 
     private fun loadMarket() {
-        if (!::refresh.isInitialized) return
+        if (!::refresh.isInitialized || isLoading) return
+        isLoading = true
         refresh.isEnabled = false
         status.text = "در حال دریافت داده…"
         val s = if (::symbol.isInitialized) symbol else "BTCUSDT"
@@ -183,6 +189,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 refresh.isEnabled = true
+                isLoading = false
                 candles = result.candles
                 if (a == null || candles.isEmpty()) { status.text = "داده ناموجود: ${result.source}"; return@runOnUiThread }
                 val last = candles.last()
@@ -252,5 +259,7 @@ listOf("BTC","DOGE","PEPE","ZEC").forEach { asset ->
     }
     private fun space(n: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(n)) }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    override fun onDestroy() { worker.shutdownNow(); super.onDestroy() }
+    override fun onResume() { super.onResume(); mainHandler.removeCallbacks(autoRefresh); mainHandler.postDelayed(autoRefresh, 5000) }
+    override fun onPause() { mainHandler.removeCallbacks(autoRefresh); super.onPause() }
+    override fun onDestroy() { mainHandler.removeCallbacks(autoRefresh); worker.shutdownNow(); super.onDestroy() }
 }
