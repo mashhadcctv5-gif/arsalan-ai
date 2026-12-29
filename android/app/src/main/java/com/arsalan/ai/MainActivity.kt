@@ -85,7 +85,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun loadAI(asset: String, timeframe: String) {
             io.execute {
                 val result = try {
-                    JSONObject(get("$aiBase/v1/ml/$asset?timeframe=$timeframe"))
+                    JSONObject(get("$aiBase/v1/analysis/$asset?timeframe=$timeframe"))
                 } catch (e: Exception) { JSONObject().put("error", e.message ?: "AI service unavailable") }
                 runOnUiThread { web.evaluateJavascript("window.onAIData(${JSONObject.quote(result.toString())})", null) }
             }
