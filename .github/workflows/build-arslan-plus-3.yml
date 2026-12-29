@@ -1,0 +1,56 @@
+name: Build ARSLAN PLUS 3 Android APK
+
+on:
+  push:
+    branches: [arslan-plus-3-standalone-20261229]
+    paths:
+      - "ARSLAN_PLUS_3_ANDROID_SOURCE.part*"
+      - ".github/workflows/build-arslan-plus-3.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout isolated Plus 3 branch
+        uses: actions/checkout@v4
+      - name: Restore Android Studio source archive
+        shell: bash
+        run: |
+          cat ARSLAN_PLUS_3_ANDROID_SOURCE.part* | base64 --decode > /tmp/arslan-plus-3.tar.gz
+          mkdir -p /tmp/arslan-plus-3-source
+          tar -tzf /tmp/arslan-plus-3.tar.gz
+          tar -xzf /tmp/arslan-plus-3.tar.gz -C /tmp/arslan-plus-3-source
+          test -f /tmp/arslan-plus-3-source/android/app/src/main/AndroidManifest.xml
+          rm -rf android
+          cp -R /tmp/arslan-plus-3-source/android ./android
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android 35 platform and build tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Compile independent Plus 3 APK
+        working-directory: android
+        run: gradle --no-daemon --stacktrace clean assembleDebug
+      - name: Package Android Studio source
+        run: zip -qr ARSLAN_PLUS_3_ANDROID_STUDIO_SOURCE.zip android -x "android/.gradle/*" "android/app/build/*"
+      - name: Upload APK and source
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARSLAN-PLUS-3-FINAL
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            ARSLAN_PLUS_3_ANDROID_STUDIO_SOURCE.zip
+          if-no-files-found: error
+          retention-days: 30
