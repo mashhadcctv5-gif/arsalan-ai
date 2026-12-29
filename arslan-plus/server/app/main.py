@@ -266,20 +266,42 @@ def active_assets():
     }
 
 
-def _latest_model_artifact(symbol: str, timeframe: str = PRIMARY_TIMEFRAME) -> Path | None:
+def _latest_model_artifact(
+    symbol: str,
+    timeframe: str = PRIMARY_TIMEFRAME,
+    provider: str | None = None,
+) -> Path | None:
     folder = Path("/data/models/candidates")
-    candidates = sorted(folder.glob(f"{symbol}_{timeframe}_*.joblib"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
-    # Ignore persistent-volume artifacts trained with the obsolete feature schema.
-    return next((candidate for candidate in candidates if is_compatible_artifact(str(candidate))), None)
+    candidates = sorted(
+        folder.glob(f"{symbol}_{timeframe}_*.joblib"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    ) if folder.exists() else []
+    return next((
+        candidate for candidate in candidates
+        if is_compatible_artifact(
+            str(candidate), expected_provider=provider,
+            expected_symbol=symbol, expected_timeframe=timeframe,
+        )
+    ), None)
 
 
 @app.get("/v1/intelligence/status")
 def intelligence_status():
     active = {}
     for symbol in ACTIVE_SYMBOLS:
-        artifact = _latest_model_artifact(symbol, PRIMARY_TIMEFRAME)
-        active[symbol] = {"status": "loaded_candidate_available" if artifact else "waiting_for_validated_candidate",
-                          "artifact": artifact.name if artifact else None}
+        by_provider = {}
+        for provider in ("binance", "nobitex"):
+            artifact = _latest_model_artifact(symbol, PRIMARY_TIMEFRAME, provider)
+            by_provider[provider] = {
+                "status": "loaded_candidate_available" if artifact else "waiting_for_validated_candidate",
+                "artifact": artifact.name if artifact else None,
+            }
+        any_artifact = any(item["artifact"] for item in by_provider.values())
+        active[symbol] = {
+            "status": "loaded_candidate_available" if any_artifact else "waiting_for_validated_candidate",
+            "artifacts_by_provider": by_provider,
+        }
     ready = any(item["status"] == "loaded_candidate_available" for item in active.values())
     return {"feature_engine": "implemented", "predictive_model": "research_model_available" if ready else "training_or_validation_pending",
             "active_models": active, "decision": "AI_MODEL_REQUIRED", "live_execution": False,
@@ -367,7 +389,8 @@ async def model_analysis(
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days)
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
-        symbol=symbol, fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr, target_atr=target_atr,
+        symbol=symbol, timeframe=timeframe, provider=provider,
+        fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr, target_atr=target_atr,
         regime_filter=regime_filter,
     )
     return {
@@ -490,10 +513,11 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
     outcomes = await asyncio.to_thread(settle_signal_predictions, symbol, timeframe, candles)
     horizon = LEARNING_HORIZON_BY_SYMBOL.get(symbol, 3)
-    artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
+    artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_{provider}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=0.002,
-        artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=5.0,
+        artifact_path=artifact_path, symbol=symbol, timeframe=timeframe,
+        provider=provider, fee_bps_per_side=5.0,
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
@@ -503,9 +527,12 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     saved["signal_outcomes_pending"] = outcomes["pending"]
 
     # Autonomous market scan: record one validated-model prediction per closed candle.
-    artifact = _latest_model_artifact(symbol, timeframe)
+    artifact = _latest_model_artifact(symbol, timeframe, provider)
     if artifact is not None:
-        prediction = await asyncio.to_thread(predict_from_artifact, candles, str(artifact))
+        prediction = await asyncio.to_thread(
+            predict_from_artifact, candles, str(artifact),
+            expected_provider=provider, expected_symbol=symbol, expected_timeframe=timeframe,
+        )
         if prediction.get("status") == "loaded_validated_artifact":
             await asyncio.to_thread(
                 record_signal_prediction, symbol, timeframe, int(candles[-1]["timestamp"]),
@@ -632,8 +659,11 @@ async def actionable_signal(
         score += 1; reasons.append("شکست سقف ۲۰ کندلی")
     elif ind["donchian_20"]["breakout_down"]:
         score -= 1; reasons.append("شکست کف ۲۰ کندلی")
-    artifact = _latest_model_artifact(symbol, timeframe)
-    ai_prediction = predict_from_artifact(candles, str(artifact)) if artifact else {
+    artifact = _latest_model_artifact(symbol, timeframe, provider)
+    ai_prediction = predict_from_artifact(
+        candles, str(artifact), expected_provider=provider,
+        expected_symbol=symbol, expected_timeframe=timeframe,
+    ) if artifact else {
         "status": "no_validated_model_artifact", "decision": "WAIT",
         "confidence": None, "confidence_percent": None, "confidence_tier": "NO_MODEL",
         "probabilities": None,
