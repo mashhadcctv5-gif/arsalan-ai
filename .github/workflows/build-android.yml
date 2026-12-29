@@ -4,7 +4,7 @@ on:
   push:
     branches: [android-standalone-alpha2]
     paths:
-      - "ARSLAN_PLUS_30_ANDROID_STANDALONE_ALPHA2_SOURCE.zip"
+      - "ARSLAN_PLUS_30_ANDROID_STANDALONE_ALPHA2_SOURCE_FIXED.zip"
       - ".github/workflows/build-android.yml"
   workflow_dispatch:
 
@@ -18,7 +18,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Extract v30 Android source
-        run: unzip -q ARSLAN_PLUS_30_ANDROID_STANDALONE_ALPHA2_SOURCE.zip -d source
+        run: unzip -q ARSLAN_PLUS_30_ANDROID_STANDALONE_ALPHA2_SOURCE_FIXED.zip -d source
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -29,12 +29,12 @@ jobs:
         with:
           gradle-version: "8.9"
       - name: Build debug APK
-        working-directory: source/arsalan-ai-arslan-plus-mobile-local-20261228/android
+        working-directory: source/arsalan-ai-arslan-plus-mobile-20261228/android
         run: gradle --no-daemon assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ARSALAN-PLUS-v30-APK
-          path: source/arsalan-ai-arslan-plus-mobile-local-20261228/android/app/build/outputs/apk/debug/app-debug.apk
+          path: source/arsalan-ai-arslan-plus-mobile-20261228/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
