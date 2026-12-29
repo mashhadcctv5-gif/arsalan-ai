@@ -403,14 +403,24 @@ async def _get_market_data(
 
 
 @app.get("/v1/market/candles")
-async def market_candles(symbol: str = Query("BTCUSDT", min_length=5, max_length=20), timeframe: str = Query("1h"), limit: int = Query(200, ge=20, le=500)):
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+async def market_candles(
+    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
+    timeframe: str = Query("1h"), limit: int = Query(200, ge=20, le=500),
+    provider: str = Query("auto"), providers: str | None = Query(None),
+):
+    mode = _normalize_provider_mode(provider, providers)
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit, mode)
     return {"symbol": symbol, "timeframe": timeframe, "provider": provider, "fallback_used": provider == "nobitex", "primary_error": primary_error, "count": len(candles), "quality": "validated_ohlcv", "candles": candles, "fetched_at": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/v1/analysis/features")
-async def market_features(symbol: str = Query("BTCUSDT", min_length=5, max_length=20), timeframe: str = Query("1h"), limit: int = Query(200, ge=50, le=500)):
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+async def market_features(
+    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
+    timeframe: str = Query("1h"), limit: int = Query(200, ge=50, le=500),
+    provider: str = Query("auto"), providers: str | None = Query(None),
+):
+    mode = _normalize_provider_mode(provider, providers)
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit, mode)
     return {
         "symbol": symbol,
         "timeframe": timeframe,
@@ -428,8 +438,10 @@ async def indicator_analysis(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
     limit: int = Query(500, ge=20, le=500),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+    mode = _normalize_provider_mode(provider, providers)
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit, mode)
     return {
         "symbol": symbol,
         "timeframe": timeframe,
@@ -452,7 +464,9 @@ async def model_analysis(
     stop_loss_atr: float = Query(1.5, ge=0.5, le=3.0),
     target_atr: float = Query(1.5, ge=0.5, le=3.0),
     regime_filter: bool = Query(True),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
+    mode = _normalize_provider_mode(provider, providers)
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported market or timeframe")
@@ -460,7 +474,7 @@ async def model_analysis(
     # tiny Nobitex sample for shorter timeframes such as 5m.
     max_window_days = max(7, int(50_000 * INTERVAL_MS[timeframe] / 86_400_000))
     effective_days = min(days, max_window_days)
-    symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days)
+    symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days, mode)
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
         symbol=symbol, timeframe=timeframe, provider=provider,
@@ -491,7 +505,9 @@ async def historical_backtest(
     days: int = Query(90, ge=7, le=180),
     fee_bps: float = Query(5.0, ge=0.0, le=100.0),
     slippage_bps: float | None = Query(None, ge=0.0, le=100.0),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
+    mode = _normalize_provider_mode(provider, providers)
     symbol = symbol.upper()
     if not SYMBOL_RE.fullmatch(symbol):
         raise HTTPException(status_code=400, detail="Invalid symbol format")
@@ -503,22 +519,28 @@ async def historical_backtest(
     if slippage_bps is None:
         slippage_bps = 3.0 if symbol == "BTCUSDT" else 5.0
     primary_error = None
-    try:
+    nobitex_countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
+    if mode == "binance":
         candles = await _binance_history(symbol, timeframe, days)
         provider = "binance"
-    except HTTPException:
-        raise
-    except Exception as exc:
-        primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+    elif mode == "nobitex":
+        candles = await _nobitex(symbol, timeframe, nobitex_countback)
+        provider = "nobitex"
+    else:
         try:
-            candles = await _nobitex(symbol, timeframe, min(days * 86_400_000 // INTERVAL_MS[timeframe], 50_000))
-            provider = "nobitex"
-        except Exception as fallback_exc:
-            raise HTTPException(status_code=502, detail={
-                "message": "Historical backtest data unavailable from both providers.",
-                "binance_error": primary_error,
-                "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
-            }) from fallback_exc
+            candles = await _binance_history(symbol, timeframe, days)
+            provider = "binance"
+        except Exception as exc:
+            primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+            try:
+                candles = await _nobitex(symbol, timeframe, nobitex_countback)
+                provider = "nobitex"
+            except Exception as fallback_exc:
+                raise HTTPException(status_code=502, detail={
+                    "message": "Historical backtest data unavailable from both providers.",
+                    "binance_error": primary_error,
+                    "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
+                }) from fallback_exc
     result = await asyncio.to_thread(compare_strategies, candles, timeframe, fee_bps, slippage_bps)
     return {
         "symbol": symbol, "provider": provider, "fallback_used": provider == "nobitex",
@@ -582,11 +604,16 @@ async def _get_learning_data(
             }) from fallback_exc
 
 
-async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500):
+async def _run_learning_cycle(
+    symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500,
+    provider_mode: str = "auto",
+):
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported learning market or timeframe")
-    symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
+    symbol, candles, provider, primary_error = await _get_learning_data(
+        symbol, timeframe, provider_mode=provider_mode
+    )
     outcomes = await asyncio.to_thread(
         settle_signal_predictions, symbol, timeframe, candles, provider=provider
     )
@@ -688,22 +715,26 @@ async def train_now(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
     limit: int = Query(500, ge=220, le=500),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
+    mode = _normalize_provider_mode(provider, providers)
     normalized = symbol.upper()
     if normalized not in ACTIVE_SYMBOLS:
         raise HTTPException(status_code=400, detail="Unsupported asset. Active assets: BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
-    return await _run_learning_cycle(normalized, timeframe, limit)
+    return await _run_learning_cycle(normalized, timeframe, limit, mode)
 
 
 @app.get("/v1/analysis/signal")
 async def actionable_signal(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
     """Rule-based technical setup with explicit ATR risk levels; not an ML probability."""
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, 500)
+    mode = _normalize_provider_mode(provider, providers)
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, 500, mode)
     ind = calculate_indicators(candles)
     if ind.get("status") != "ready" or ind.get("atr_14") is None:
         return {"symbol": symbol, "decision": "WAIT", "reason": "insufficient_indicator_history",
