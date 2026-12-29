@@ -66,7 +66,7 @@ class MainActivity : Activity() {
             }
             setPadding(dp(12),0,dp(12),0)
             val adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, timeframes) {
-                override fun getView(position:Int, convertView:View?, parent:android.view.ViewGroup?):View {
+                override fun getView(position:Int, convertView:View?, parent:android.view.ViewGroup):View {
                     return (super.getView(position,convertView,parent) as TextView).apply {
                         setTextColor(Color.WHITE); textSize=16f; gravity=Gravity.CENTER; setPadding(dp(6),dp(8),dp(6),dp(8))
                     }
