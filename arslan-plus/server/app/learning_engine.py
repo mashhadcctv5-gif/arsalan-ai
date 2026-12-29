@@ -187,9 +187,9 @@ def record_signal_prediction(symbol: str, timeframe: str, candle_timestamp: int,
         try:
             conn.execute(
                 """INSERT OR IGNORE INTO signal_predictions
-                (symbol,timeframe,candle_timestamp,predicted_class,confidence,reference_price,horizon_candles)
-                VALUES (?,?,?,?,?,?,?)""",
-                (symbol, timeframe, int(candle_timestamp), predicted_class, confidence,
+                (symbol,timeframe,provider,candle_timestamp,predicted_class,confidence,reference_price,horizon_candles)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (symbol, timeframe, str(provider).lower(), int(candle_timestamp), predicted_class, confidence,
                  float(reference_price), int(horizon_candles)),
             )
             conn.commit()
