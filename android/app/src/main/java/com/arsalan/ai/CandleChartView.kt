@@ -44,9 +44,9 @@ class CandleChartView(context: Context) : View(context) {
             canvas.drawRect(x - max(1.3f, slot * .29f), bodyTop, x + max(1.3f, slot * .29f), max(bodyTop + 1.5f, bodyBottom), paint)
         }
         drawLevel(canvas, left, right, ::mapY, entry, Color.rgb(100, 177, 255), "ورود")
-        drawLevel(canvas, left, right, mapY, stop, Color.rgb(245, 91, 123), "حد ضرر")
-        drawLevel(canvas, left, right, mapY, target1, Color.rgb(47, 218, 174), "هدف ۱")
-        drawLevel(canvas, left, right, mapY, target2, Color.rgb(47, 218, 174), "هدف ۲")
+        drawLevel(canvas, left, right, ::mapY, stop, Color.rgb(245, 91, 123), "حد ضرر")
+        drawLevel(canvas, left, right, ::mapY, target1, Color.rgb(47, 218, 174), "هدف ۱")
+        drawLevel(canvas, left, right, ::mapY, target2, Color.rgb(47, 218, 174), "هدف ۲")
     }
 
     private fun drawLevel(canvas: Canvas, left: Float, right: Float, yFn: (Double) -> Float, value: Double?, color: Int, title: String) {
