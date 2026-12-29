@@ -13,11 +13,64 @@ function chooseAsset(a,b){asset=a;document.querySelectorAll('#assets button').fo
 function chooseFrame(a,b){tf=a;document.querySelectorAll('#frames button').forEach(x=>x.classList.remove('active'));b.classList.add('active');refreshAll()}
 function fmt(x){if(!Number.isFinite(x))return '—';return x.toLocaleString('en-US',{maximumFractionDigits:x<1?8:2})}
 function ema(v,n){let k=2/(n+1),o=v[0];for(let i=1;i<v.length;i++)o=v[i]*k+o*(1-k);return o}
-function analyze(cs){if(cs.length<35)throw Error('برای تحلیل محلی حداقل ۳۵ کندل لازم است');let c=cs.map(x=>+x.close),last=cs.at(-1),g=0,l=0;for(let i=Math.max(1,c.length-14);i<c.length;i++){let d=c[i]-c[i-1];if(d>0)g+=d;else l-=d}let rs=l===0?100:g/l,rsi=100-100/(1+rs);let tr=cs.map((x,i)=>Math.max(x.high-x.low,Math.abs(x.high-(cs[i-1]?.close??x.close)),Math.abs(x.low-(cs[i-1]?.close??x.close))));let atr=tr.slice(-14).reduce((a,b)=>a+b,0)/Math.min(14,tr.length),e20=ema(c.slice(-Math.min(c.length,100)),20),e50=ema(c.slice(-Math.min(c.length,150)),50);let macd=ema(c,12)-ema(c,26),sig=ema(c.slice(-Math.min(c.length,40)),9);let buy=(e20>e50?1:0)+(rsi<30?2:rsi>50?1:0)+(macd>sig?1:0),sell=(e20<e50?1:0)+(rsi>70?2:rsi<=50?1:0)+(macd<sig?1:0);let signal=buy>=3&&buy>sell?'LONG':sell>=3&&sell>buy?'SHORT':'WAIT',p=+last.close;return{signal,price:p,rsi,ema:e20,atr,entry:p,stop:signal==='LONG'?p-1.5*atr:signal==='SHORT'?p+1.5*atr:null,target:signal==='LONG'?p+3*atr:signal==='SHORT'?p-3*atr:null}}
-function render(r,mode){$('price').textContent=fmt(r.price);$('signal').textContent=r.signal==='LONG'?'خرید (LONG)':r.signal==='SHORT'?'فروش (SHORT)':'انتظار (WAIT)';$('signal').className='signal '+(r.signal==='LONG'?'green':r.signal==='SHORT'?'red':'blue');$('lamp').className='lamp '+(mode==='AI'?'green':'blue');$('engine').textContent=mode==='AI'?'هوش مصنوعی ابری فعال — اولویت با AI':'موتور محلی فعال — تحلیل روی گوشی';$('rsi').textContent=fmt(r.rsi);$('ema').textContent=fmt(r.ema);$('atr').textContent=fmt(r.atr);$('entry').textContent=fmt(r.entry);$('stop').textContent=fmt(r.stop);$('target').textContent=fmt(r.target)}
+function analyze(cs){
+ if(cs.length<220)throw Error('برای تحلیل پایدار و EMA200 حداقل ۲۲۰ کندل بسته‌شده لازم است');
+ const c=cs.map(x=>Number(x.close)),h=cs.map(x=>Number(x.high)),l=cs.map(x=>Number(x.low)),n=c.length,last=cs[n-1];
+ const e20=ema(c,20),e50=ema(c,50),e200=ema(c,200);
+ const tr=[],plus=[],minus=[],gains=[],losses=[];
+ for(let i=1;i<n;i++){
+  tr.push(Math.max(h[i]-l[i],Math.abs(h[i]-c[i-1]),Math.abs(l[i]-c[i-1])));
+  const up=h[i]-h[i-1],dn=l[i-1]-l[i];
+  plus.push(up>dn&&up>0?up:0);minus.push(dn>up&&dn>0?dn:0);
+  const delta=c[i]-c[i-1];gains.push(Math.max(0,delta));losses.push(Math.max(0,-delta));
+ }
+ const wilder=a=>{let v=a.slice(0,14).reduce((x,y)=>x+y,0)/14;for(let i=14;i<a.length;i++)v=(v*13+a[i])/14;return v};
+ const atr=wilder(tr),pdi=100*wilder(plus)/atr,mdi=100*wilder(minus)/atr;
+ const ag=wilder(gains),al=wilder(losses),rsi=al===0?(ag?100:50):100-100/(1+ag/al);
+ const macdSeries=[];for(let i=25;i<n;i++)macdSeries.push(ema(c.slice(0,i+1),12)-ema(c.slice(0,i+1),26));
+ const macd=macdSeries.at(-1),macdSignal=ema(macdSeries,9);
+ let score=0;
+ if(c[n-1]>e20&&e20>e50&&e50>e200)score++;else if(c[n-1]<e20&&e20<e50&&e50<e200)score--;
+ if(macd>macdSignal)score++;else if(macd<macdSignal)score--;
+ if(rsi>=55)score++;else if(rsi<=45)score--;
+ if(pdi>mdi)score++;else if(mdi>pdi)score--;
+ const recentHigh=Math.max(...h.slice(-21,-1)),recentLow=Math.min(...l.slice(-21,-1));
+ if(c[n-1]>recentHigh)score++;else if(c[n-1]<recentLow)score--;
+ const signal=score>=3?'LONG':score<=-3?'SHORT':'WAIT',price=Number(last.close),side=signal==='LONG'?1:signal==='SHORT'?-1:0;
+ return {signal,price,rsi,ema:e20,atr,entry:side?price:null,stop:side?price-side*1.5*atr:null,target:side?price+side*3*atr:null,score,engine:'LOCAL_DEVICE'};
+}
+function render(r,mode){$('price').textContent=fmt(r.price);$('signal').textContent=r.signal==='LONG'?'خرید (LONG)':r.signal==='SHORT'?'فروش (SHORT)':'انتظار (WAIT)';$('signal').className='signal '+(r.signal==='LONG'?'green':r.signal==='SHORT'?'red':'blue');$('lamp').className='lamp '+(mode==='AI'?'green':'blue');$('engine').textContent=mode==='AI'?'هوش مصنوعی معتبر Railway فعال — اولویت کامل با AI':'موتور محلی گوشی فعال — تحلیل مستقل روی دستگاه';$('rsi').textContent=fmt(r.rsi);$('ema').textContent=fmt(r.ema);$('atr').textContent=fmt(r.atr);$('entry').textContent=fmt(r.entry);$('stop').textContent=fmt(r.stop);$('target').textContent=fmt(r.target)}
 function draw(){let s=$('chart'),w=600,h=220;s.innerHTML='';if(!candles.length)return;let a=candles.slice(-55),lo=Math.min(...a.map(x=>x.low)),hi=Math.max(...a.map(x=>x.high)),d=hi-lo||1;let y=v=>h-12-(v-lo)/d*(h-24);a.forEach((x,i)=>{let xx=8+i*10.7,up=x.close>=x.open,col=up?'#20c997':'#fb7185';s.innerHTML+=`<line x1="${xx+3}" x2="${xx+3}" y1="${y(x.high)}" y2="${y(x.low)}" stroke="${col}"/><rect x="${xx}" y="${Math.min(y(x.open),y(x.close))}" width="6" height="${Math.max(1,Math.abs(y(x.open)-y(x.close)))}" fill="${col}"/>`})}
-function refreshAll(){aiResult=null;$('feed').textContent='دریافت داده بازار…';$('aiState').textContent='در حال بررسی سرویس هوش مصنوعی؛ تحلیل محلی مستقل اجرا می‌شود.';window.Arsalan?.loadMarket(asset,tf);window.Arsalan?.loadAI(asset,tf);if(!window.Arsalan){$('feed').textContent='حالت پیش‌نمایش'}}
-window.onMarketData=function(raw){let j=JSON.parse(raw);if(j.error||!j.candles?.length){$('feed').textContent='داده بازار در دسترس نیست';$('provider').textContent=j.error||'منبع داده پاسخ نداد';$('engine').textContent='اپ فعال است؛ اتصال داده را بررسی کنید';return}candles=j.candles;draw();$('provider').textContent='منبع داده: '+j.provider+' • '+candles.length+' کندل';$('feed').textContent='بازار متصل';try{localResult=analyze(candles);render(localResult,'LOCAL')}catch(e){$('signal').textContent='داده ناکافی';$('engine').textContent=e.message}};
-window.onAIData=function(raw){let j=JSON.parse(raw),m=j.ml_analysis;if(m&&m.status==='trained'&&['LONG','SHORT','WAIT'].includes(m.signal)&&m.validation){aiResult={signal:m.signal,price:localResult?.price??candles.at(-1)?.close,rsi:localResult?.rsi,ema:localResult?.ema,atr:localResult?.atr,entry:localResult?.price,stop:localResult?.stop,target:localResult?.target};render(aiResult,'AI');$('aiState').textContent='هوش مصنوعی آموزش‌دیده پاسخ معتبر داد؛ سیگنال AI اولویت دارد. توافق مدل‌ها: '+Math.round((m.model_agreement||0)*100)+'٪';}else{$('aiState').textContent='هوش مصنوعی فعلاً پاسخ معتبر ندارد؛ موتور محلی بدون وقفه فعال می‌ماند.'}};
+function refreshAll(){aiResult=null;localResult=null;$('lamp').className='lamp blue';$('engine').textContent='موتور محلی گوشی فعال است؛ در حال تحلیل مستقل';$('feed').textContent='دریافت داده بازار…';$('aiState').textContent='در حال بررسی Railway؛ موتور محلی بدون انتظار برای سرور اجرا می‌شود.';window.Arsalan?.loadMarket(asset,tf);window.Arsalan?.loadAI(asset,tf);if(!window.Arsalan){$('feed').textContent='پل ارتباطی اندروید در دسترس نیست';$('aiState').textContent='موتور محلی پس از دریافت داده بازار اجرا می‌شود.'}}
+window.onMarketData=function(raw){
+ let j;try{j=JSON.parse(raw)}catch(e){j={error:'پاسخ داده بازار قابل خواندن نیست'}}
+ if(j._requested_asset&&j._requested_asset!==asset||j._requested_timeframe&&j._requested_timeframe!==tf)return;
+ if(j.error||!j.candles?.length){$('feed').textContent='داده بازار در دسترس نیست';$('provider').textContent=j.error||'منبع داده پاسخ نداد';$('lamp').className='lamp blue';$('engine').textContent='موتور محلی فعال است؛ منتظر داده معتبر بازار';return}
+ candles=j.candles;draw();$('provider').textContent='منبع داده: '+j.provider+' • '+candles.length+' کندل بسته‌شده'+(j.fallback_used?' • تبدیل نرخ USDT/IRT':'');$('feed').textContent='بازار متصل';
+ try{localResult=analyze(candles);render(localResult,'LOCAL');$('aiState').textContent='موتور محلی فعال است؛ در صورت عبور مدل Railway از اعتبارسنجی، هوش مصنوعی اولویت می‌گیرد.'}
+ catch(e){localResult={signal:'WAIT',price:Number(candles.at(-1).close),rsi:null,ema:null,atr:null,entry:null,stop:null,target:null};render(localResult,'LOCAL');$('engine').textContent=e.message}
+};
+window.onAIData=function(raw){
+ let j;try{j=JSON.parse(raw)}catch(e){$('aiState').textContent='پاسخ Railway نامعتبر بود؛ موتور محلی ادامه می‌دهد.';return}
+ if(j._requested_asset&&j._requested_asset!==asset||j._requested_timeframe&&j._requested_timeframe!==tf)return;
+ const m=j.ml_analysis||{},bt=m.validation?.backtest||{},vote=Number(m.model_agreement),direction=String(m.signal||'').toUpperCase();
+ const valid=m.status==='trained'&&Number.isFinite(vote)&&vote>=.67&&vote<=1&&['LONG','SHORT','WAIT'].includes(direction)&&
+  bt.status==='passed'&&Number(bt.non_overlapping_trades)>=30&&Number(bt.net_win_rate)>=.51&&Number(bt.net_return_pct)>0&&
+  Math.abs(Number(bt.fee_per_side_pct)-.05)<.000001&&Number.isFinite(Number(bt.slippage_round_trip_pct))&&Number(bt.slippage_round_trip_pct)>=0;
+ if(!valid){$('aiState').textContent=j.error||'مدل Railway هنوز همه شروط بک‌تست خالص را نگذرانده؛ موتور محلی فعال و اولویت‌دار باقی ماند.';return}
+ const px=Number(j.market?.price??localResult?.price),atr=Number(j.indicators?.ATR??localResult?.atr),risk=j.risk_management||{};
+ let entry=null,stop=null,target=null;
+ if(direction!=='WAIT'){
+  if(!Number.isFinite(px)||px<=0||!Number.isFinite(atr)||atr<=0){$('aiState').textContent='خروجی AI سطح ریسک معتبر ندارد؛ موتور محلی حفظ شد.';return}
+  const side=direction==='LONG'?1:-1;
+  if(risk.direction===direction&&Array.isArray(risk.targets)&&risk.targets.length>=1&&Number.isFinite(Number(risk.entry))&&Number.isFinite(Number(risk.stop_loss))){
+   entry=Number(risk.entry);stop=Number(risk.stop_loss);target=Number(risk.targets[0]);
+  }else{entry=px;stop=px-side*1.5*atr;target=px+side*3*atr}
+ }
+ aiResult={signal:direction,price:Number.isFinite(px)?px:localResult?.price,rsi:localResult?.rsi,ema:localResult?.ema,atr,entry,stop,target,score:null,engine:'VALIDATED_RAILWAY_AI'};
+ render(aiResult,'AI');
+ $('aiState').textContent='هوش مصنوعی Railway با بک‌تست خارج‌ازنمونه معتبر فعال شد؛ اولویت تصمیم و سطوح با AI است. توافق مدل: '+Math.round(vote*100)+'٪';
+ $('feed').textContent='Railway AI · اولویت فعال';
+};
 refreshAll();
 </script></body></html>
