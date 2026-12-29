@@ -520,6 +520,7 @@ async def model_analysis(
         "requested_days": days,
         "effective_days": effective_days,
         "actual_candle_count": len(candles),
+        "actual_window_days": round((candles[-1]["timestamp"] - candles[0]["timestamp"]) / 86_400_000, 2),
         "as_of": candles[-1]["timestamp"],
         "model": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -576,6 +577,7 @@ async def historical_backtest(
         "symbol": symbol, "provider": provider, "fallback_used": provider == "nobitex",
         "primary_error": primary_error, "requested_days": days,
         "actual_candle_count": len(candles),
+        "actual_window_days": round((candles[-1]["timestamp"] - candles[0]["timestamp"]) / 86_400_000, 2),
         "cost_profile": {
             "fee_bps_per_side": fee_bps,
             "slippage_bps_per_side": slippage_bps,
@@ -656,7 +658,10 @@ async def _run_learning_cycle(
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
-    saved["training_window_days"] = LEARNING_TRAINING_DAYS
+    saved["training_window_days_requested"] = LEARNING_TRAINING_DAYS
+    saved["training_window_days_actual"] = round(
+        (candles[-1]["timestamp"] - candles[0]["timestamp"]) / 86_400_000, 2
+    )
     saved["training_horizon_candles"] = horizon
     saved["signal_outcomes_settled_this_cycle"] = outcomes["settled"]
     saved["signal_outcomes_pending"] = outcomes["pending"]
