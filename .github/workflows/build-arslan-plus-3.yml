@@ -16,11 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout isolated Plus 3 branch
-        # Keep the existing Plus 2 and main Android sources out of this build.
         uses: actions/checkout@v4
 
       - name: Restore Android Studio source archive
-        # Archive is stored as ordered base64 text chunks to keep this branch portable.
         shell: bash
         run: |
           cat ARSLAN_PLUS_3_ANDROID_SOURCE.part* | base64 --decode > /tmp/arslan-plus-3.tar.gz
@@ -30,6 +28,19 @@ jobs:
           test -f /tmp/arslan-plus-3-source/android/app/src/main/AndroidManifest.xml
           rm -rf android
           cp -R /tmp/arslan-plus-3-source/android ./android
+
+      - name: Audit app startup, local engine, and Railway integration
+        shell: bash
+        run: |
+          echo "=== SOURCE FILES ==="
+          find android/app/src -type f | sort
+          echo "=== NETWORK / RAILWAY REFERENCES ==="
+          grep -RniE 'railway|https?://|baseUrl|Retrofit|OkHttp|INTERNET' android/app/src android/app/build.gradle* || true
+          echo "=== LOCAL ENGINE / PROVIDER PRIORITY REFERENCES ==="
+          grep -RniE 'local|offline|fallback|engine|provider|AI|artificial|led|indicator|status' android/app/src || true
+          echo "=== APPLICATION CONFIG ==="
+          sed -n '1,240p' android/app/src/main/AndroidManifest.xml
+          find android -maxdepth 3 -type f \( -name 'build.gradle*' -o -name 'settings.gradle*' -o -name 'gradle.properties' \) -print
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
