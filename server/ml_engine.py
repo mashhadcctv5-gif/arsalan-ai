@@ -215,8 +215,9 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False, provider="unkn
         # Require a 2-of-3 directional majority; a single model cannot
         # create a directional prediction by itself.
         votes = list(fitted.values())
-        vote_sum = sum(votes)
-        signal = "LONG" if vote_sum >= 2 else "SHORT" if vote_sum <= -2 else "WAIT"
+        positive_votes = sum(1 for value in votes if value == 1)
+        negative_votes = sum(1 for value in votes if value == -1)
+        signal = "LONG" if positive_votes >= 2 else "SHORT" if negative_votes >= 2 else "WAIT"
         matching_votes = (
             sum(1 for value in votes if value == (1 if signal == "LONG" else -1))
             if signal != "WAIT" else 0
@@ -227,10 +228,11 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False, provider="unkn
         # known at candle close; entry is next candle open and exit is the
         # configured horizon candle close. Costs are charged on both sides.
         validation_vote_matrix = np.vstack(list(validation_predictions.values()))
-        validation_vote_sum = validation_vote_matrix.sum(axis=0)
+        validation_positive_votes = np.sum(validation_vote_matrix == 1, axis=0)
+        validation_negative_votes = np.sum(validation_vote_matrix == -1, axis=0)
         validation_ensemble = np.where(
-            validation_vote_sum >= 2, 1,
-            np.where(validation_vote_sum <= -2, -1, 0)
+            validation_positive_votes >= 2, 1,
+            np.where(validation_negative_votes >= 2, -1, 0)
         )
         validation_frame = frame.reset_index(drop=True)
         round_trip_cost = 2 * (FEE_BPS_PER_SIDE + SLIPPAGE_BPS_PER_SIDE) / 10000.0
