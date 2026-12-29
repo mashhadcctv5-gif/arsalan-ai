@@ -351,24 +351,55 @@ def intelligence_status():
             "note": "Only artifacts that passed the walk-forward quality gate are eligible for signal decisions."}
 
 
-async def _get_market_data(symbol: str, timeframe: str, limit: int):
+def _normalize_provider_mode(provider: str = "auto", providers: str | None = None) -> str:
+    mode = str(providers or provider or "auto").strip().lower()
+    if mode not in ("auto", "binance", "nobitex"):
+        raise HTTPException(status_code=400, detail="Provider must be auto, binance, or nobitex")
+    return mode
+
+
+async def _get_market_data(
+    symbol: str, timeframe: str, limit: int, provider_mode: str = "auto"
+):
     symbol = symbol.upper()
     if not SYMBOL_RE.fullmatch(symbol) or symbol not in ACTIVE_SYMBOLS:
         raise HTTPException(status_code=400, detail="Unsupported asset. Active assets: BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
-    primary_error = None
+    mode = _normalize_provider_mode(provider_mode)
+    if mode == "binance":
+        try:
+            candles = await _binance(symbol, TIMEFRAMES[timeframe], limit)
+            return symbol, candles, "binance", None
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail={
+                "message": "Selected Binance provider is unavailable or returned invalid candles.",
+                "binance_error": f"{type(exc).__name__}: {str(exc)[:240]}",
+            }) from exc
+    if mode == "nobitex":
+        try:
+            candles = await _nobitex(symbol, timeframe, limit)
+            return symbol, candles, "nobitex", None
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail={
+                "message": "Selected Nobitex provider is unavailable or returned invalid candles.",
+                "nobitex_error": f"{type(exc).__name__}: {str(exc)[:240]}",
+            }) from exc
+
     try:
         candles = await _binance(symbol, TIMEFRAMES[timeframe], limit)
-        provider = "binance"
+        return symbol, candles, "binance", None
     except Exception as exc:
         primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
         try:
             candles = await _nobitex(symbol, timeframe, limit)
-            provider = "nobitex"
+            return symbol, candles, "nobitex", primary_error
         except Exception as fallback_exc:
-            raise HTTPException(status_code=502, detail={"message": "Both market data providers failed validation or were unavailable.", "binance_error": primary_error, "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}"}) from fallback_exc
-    return symbol, candles, provider, primary_error
+            raise HTTPException(status_code=502, detail={
+                "message": "Both market data providers failed validation or were unavailable.",
+                "binance_error": primary_error,
+                "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
+            }) from fallback_exc
 
 
 @app.get("/v1/market/candles")
@@ -522,31 +553,33 @@ LEARNING_HORIZON_BY_SYMBOL = {
 }
 
 
-async def _get_learning_data(symbol: str, timeframe: str, days: int | None = None):
-    """Fetch a meaningful historical window for model training, not only the latest 500 bars."""
+async def _get_learning_data(
+    symbol: str, timeframe: str, days: int | None = None, provider_mode: str = "auto"
+):
+    """Fetch closed historical candles from the requested exchange, or primary/fallback in auto mode."""
     days = LEARNING_TRAINING_DAYS if days is None else max(7, min(int(days), 520))
-    primary_error = None
+    mode = _normalize_provider_mode(provider_mode)
+    countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
+
+    if mode == "binance":
+        return symbol, await _binance_history(symbol, timeframe, days), "binance", None
+    if mode == "nobitex":
+        return symbol, await _nobitex(symbol, timeframe, countback), "nobitex", None
+
     try:
         candles = await _binance_history(symbol, timeframe, days)
-        provider = "binance"
+        return symbol, candles, "binance", None
     except Exception as exc:
         primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
-        countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
         try:
             candles = await _nobitex(symbol, timeframe, countback)
-            provider = "nobitex"
-            # Drop a potentially still-forming candle from the fallback feed.
-            interval_ms = INTERVAL_MS[timeframe]
-            current_open = (int(datetime.now(timezone.utc).timestamp() * 1000) // interval_ms) * interval_ms
-            candles = [c for c in candles if int(c["timestamp"]) < current_open]
-            candles = _validate_candles(candles)
+            return symbol, candles, "nobitex", primary_error
         except Exception as fallback_exc:
             raise HTTPException(status_code=502, detail={
                 "message": "Historical learning data unavailable from Binance and Nobitex.",
                 "binance_error": primary_error,
                 "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
             }) from fallback_exc
-    return symbol, candles, provider, primary_error
 
 
 async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500):
