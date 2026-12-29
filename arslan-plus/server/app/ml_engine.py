@@ -1130,5 +1130,8 @@ def predict_from_artifact(
         "confidence_tier": "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL"),
         "probabilities": probabilities,
         "market_regime": regime,
+        "provider": metadata.get("provider"),
+        "symbol": metadata.get("symbol"),
+        "timeframe": metadata.get("timeframe"),
         "artifact": str(artifact_path),
     }
