@@ -341,8 +341,12 @@ def _latest_model_artifact(
     provider: str | None = None,
 ) -> Path | None:
     folder = Path("/data/models/candidates")
+    pattern = (
+        f"{symbol}_{timeframe}_{str(provider).lower()}_*.joblib"
+        if provider else f"{symbol}_{timeframe}_*.joblib"
+    )
     candidates = sorted(
-        folder.glob(f"{symbol}_{timeframe}_*.joblib"),
+        folder.glob(pattern),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     ) if folder.exists() else []
