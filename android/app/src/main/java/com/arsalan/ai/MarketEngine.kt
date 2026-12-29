@@ -9,7 +9,7 @@ import kotlin.math.*
 
 data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val volume: Double)
 data class MarketResult(val candles: List<Candle>, val source: String)
-data class Analysis(val signal: String, val probability: Double, val rsi: Double, val ema20: Double, val ema50: Double, val macd: Double, val atr: Double, val samples: Int)
+data class Analysis(val signal: String, val probability: Double, val rsi: Double, val ema20: Double, val ema50: Double, val macd: Double, val atr: Double, val adx: Double, val plusDi: Double, val minusDi: Double, val donchianHigh: Double, val donchianLow: Double, val samples: Int)
 
 object MarketEngine {
     fun load(context: Context, symbol: String, interval: String): MarketResult {
@@ -64,7 +64,7 @@ object LocalModel {
         val closes = c.map { it.close }
         val e20 = ema(closes, 20); val e50 = ema(closes, 50)
         val rsi = rsi(closes, 14); val macd = ema(closes, 12).last() - ema(closes, 26).last()
-        val atr = atr(c, 14)
+        val atr = atr(c, 14)\n        val dmi = dmi(c, 14)\n        val donchian = c.takeLast(20)\n        val donchianHigh = donchian.maxOfOrNull { it.high } ?: 0.0\n        val donchianLow = donchian.minOfOrNull { it.low } ?: 0.0
         val rows = ArrayList<Pair<DoubleArray, Double>>()
         for (i in 60 until c.size - 3) {
             val f = features(c, i)
@@ -83,7 +83,7 @@ object LocalModel {
         }
         val p = if (rows.size >= 30) sigmoid(dot(weights, features(c, c.size - 1))) else 0.5
         val signal = when { rows.size < 30 -> "WAIT"; p >= 0.58 -> "LONG"; p <= 0.42 -> "SHORT"; else -> "WAIT" }
-        return Analysis(signal, p, rsi, e20.last(), e50.last(), macd, atr, rows.size)
+        return Analysis(signal, p, rsi, e20.last(), e50.last(), macd, atr, dmi[0], dmi[1], dmi[2], donchianHigh, donchianLow, rows.size)
     }
 
     private fun features(c: List<Candle>, i: Int): DoubleArray {
@@ -109,7 +109,26 @@ object LocalModel {
         if (loss == 0.0) return 100.0
         return 100.0 - 100.0 / (1.0 + gain / loss)
     }
-    private fun atr(c: List<Candle>, n: Int): Double {
+
+    private fun dmi(c: List<Candle>, n: Int): DoubleArray {
+        if (c.size < n + 2) return doubleArrayOf(0.0, 0.0, 0.0)
+        val tr = ArrayList<Double>(); val plus = ArrayList<Double>(); val minus = ArrayList<Double>()
+        for (i in 1 until c.size) {
+            val cur = c[i]; val prev = c[i - 1]
+            val up = cur.high - prev.high
+            val down = prev.low - cur.low
+            plus.add(if (up > down && up > 0) up else 0.0)
+            minus.add(if (down > up && down > 0) down else 0.0)
+            tr.add(max(cur.high - cur.low, max(abs(cur.high - prev.close), abs(cur.low - prev.close))))
+        }
+        val start = max(0, tr.size - n)
+        val atrSum = tr.drop(start).sum().coerceAtLeast(1e-12)
+        val pdi = 100.0 * plus.drop(start).sum() / atrSum
+        val mdi = 100.0 * minus.drop(start).sum() / atrSum
+        val dx = 100.0 * abs(pdi - mdi) / max(1e-12, pdi + mdi)
+        return doubleArrayOf(dx, pdi, mdi)
+    }
+\n    private fun atr(c: List<Candle>, n: Int): Double {
         if (c.size < 2) return 0.0
         return c.takeLast(n).mapIndexed { i, x ->
             val prev = c[(c.size - n + i - 1).coerceAtLeast(0)].close
