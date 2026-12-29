@@ -17,7 +17,7 @@ object MarketEngine {
         val key = "${symbol}_${interval}"
         if (preferredSource != "Nobitex") try {
             val url = URL("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=$interval&limit=500")
-            val conn = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 9000; readTimeout = 12000 }
+            val conn = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 12000; readTimeout = 15000; requestMethod = "GET"; setRequestProperty("Accept","application/json"); setRequestProperty("User-Agent","ArsalanPlus2/2.0 Android") }
             val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() }); conn.disconnect()
             val rows = (0 until arr.length()).map { i ->
                 val r = arr.getJSONArray(i)
@@ -28,21 +28,30 @@ object MarketEngine {
         if (preferredSource != "Binance") try {
             val pair = when (symbol) { "BTCUSDT" -> "BTCIRT"; "DOGEUSDT" -> "DOGEIRT"; "PEPEUSDT" -> "PEPEIRT"; "ZECUSDT" -> "ZECIRT"; else -> "" }
             if (pair.isNotEmpty()) {
-                val res = when (interval) { "5m" -> "5"; "15m" -> "15"; "1h" -> "60"; "4h" -> "240"; "1d" -> "D"; else -> "W" }
+                val res = when (interval) { "5m" -> "5"; "15m" -> "15"; "1h" -> "60"; "4h" -> "240"; else -> "D" }
                 val now = System.currentTimeMillis() / 1000
-                val url = URL("https://api.nobitex.ir/market/udf/history?symbol=$pair&resolution=$res&from=${now - 10368000}&to=$now")
+                val url = URL("https://apiv2.nobitex.ir/market/udf/history?symbol=$pair&resolution=$res&countback=500&to=$now")
                 val conn = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 9000; readTimeout = 12000 }
-                val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }); conn.disconnect()
-                if (obj.optString("s") == "ok") {
+                val code=conn.responseCode
+                val stream=if(code in 200..299) conn.inputStream else conn.errorStream
+                val body=stream?.bufferedReader()?.use { it.readText() } ?: ""
+                conn.disconnect()
+                val obj=JSONObject(body)
+                if (obj.optString("s") == "ok" && obj.has("t") && obj.getJSONArray("t").length()>0) {
                     val t=obj.getJSONArray("t"); val o=obj.getJSONArray("o"); val h=obj.getJSONArray("h")
                     val l=obj.getJSONArray("l"); val c=obj.getJSONArray("c"); val v=obj.getJSONArray("v")
                     val rows=(0 until t.length()).map { i -> Candle(t.getLong(i)*1000,o.getDouble(i),h.getDouble(i),l.getDouble(i),c.getDouble(i),v.optDouble(i)) }
-                    if (rows.size > 30) { save(prefs,key,rows); return MarketResult(rows,"Nobitex") }
+                    if (rows.size > 10) {
+                        val normalized = if(interval=="1w") rows.groupBy { it.time / 604800L }.values.map { week ->
+                            val sorted=week.sortedBy { it.time }; Candle(sorted.first().time*1000,sorted.first().open,sorted.maxOf { it.high },sorted.minOf { it.low },sorted.last().close,sorted.sumOf { it.volume })
+                        } else rows
+                        save(prefs,key,normalized); return MarketResult(normalized,"Nobitex")
+                    }
                 }
             }
         } catch (_: Exception) { }
         val cached = read(prefs,key)
-        return MarketResult(cached, if (cached.isEmpty()) "داده در دسترس نیست" else "حافظه محلی (آفلاین؛ منبع انتخابی: $preferredSource)")
+        return MarketResult(cached, if (cached.isEmpty()) "Nobitex: داده دریافت نشد" else "حافظه محلی (آفلاین؛ منبع انتخابی: $preferredSource)")
     }
     private fun save(p: android.content.SharedPreferences,k:String,rows:List<Candle>) {
         val a=JSONArray()
