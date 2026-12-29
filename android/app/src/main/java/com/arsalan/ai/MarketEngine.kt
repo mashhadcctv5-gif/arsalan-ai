@@ -26,12 +26,13 @@ object MarketEngine {
             if (rows.size > 30) { save(prefs, key, rows); return MarketResult(rows, "Binance") }
         } catch (_: Exception) { }
         if (preferredSource != "Binance") try {
-            val pair = when (symbol) { "BTCUSDT" -> "BTCIRT"; "DOGEUSDT" -> "DOGEIRT"; "PEPEUSDT" -> "PEPEIRT"; "ZECUSDT" -> "ZECIRT"; else -> "" }
+            // Nobitex USDT-quoted markets return prices directly in Tether; never use IRT pairs here.
+            val pair = symbol
             if (pair.isNotEmpty()) {
                 val res = when (interval) { "5m" -> "5"; "15m" -> "15"; "1h" -> "60"; "4h" -> "240"; else -> "D" }
                 val now = System.currentTimeMillis() / 1000
                 val url = URL("https://apiv2.nobitex.ir/market/udf/history?symbol=$pair&resolution=$res&countback=500&to=$now")
-                val conn = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 9000; readTimeout = 12000 }
+                val conn = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 9000; readTimeout = 12000; requestMethod = "GET"; setRequestProperty("Accept","application/json"); setRequestProperty("User-Agent","ArsalanPlus2/2.0 Android") }
                 val code=conn.responseCode
                 val stream=if(code in 200..299) conn.inputStream else conn.errorStream
                 val body=stream?.bufferedReader()?.use { it.readText() } ?: ""
@@ -51,7 +52,7 @@ object MarketEngine {
             }
         } catch (_: Exception) { }
         val cached = read(prefs,key)
-        return MarketResult(cached, if (cached.isEmpty()) "Nobitex: داده دریافت نشد" else "حافظه محلی (آفلاین؛ منبع انتخابی: $preferredSource)")
+        return MarketResult(cached, if (cached.isEmpty()) "Nobitex: جفت‌ارز USDT در دسترس نیست یا داده دریافت نشد" else "حافظه محلی (آفلاین؛ منبع انتخابی: $preferredSource)")
     }
     private fun save(p: android.content.SharedPreferences,k:String,rows:List<Candle>) {
         val a=JSONArray()
