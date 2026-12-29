@@ -7,111 +7,167 @@ import android.view.Gravity
 import android.view.View
 import android.widget.*
 import java.util.concurrent.Executors
+import kotlin.math.max
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val bg = Color.rgb(9, 18, 33)
+    private val panel = Color.rgb(16, 29, 48)
+    private val muted = Color.rgb(151, 169, 191)
+    private val mint = Color.rgb(47, 218, 174)
     private lateinit var status: TextView
     private lateinit var price: TextView
-    private lateinit var signal: TextView
-    private lateinit var detail: TextView
     private lateinit var chart: CandleChartView
-    private lateinit var assetSpinner: Spinner
-    private lateinit var timeframeSpinner: Spinner
+    private lateinit var signal: TextView
+    private lateinit var confidence: TextView
+    private lateinit var levels: TextView
+    private lateinit var indicators: TextView
+    private lateinit var details: TextView
     private lateinit var refresh: Button
-    private var currentCandles: List<Candle> = emptyList()
+    private lateinit var symbol: String
+    private lateinit var interval: String
+    private var candles: List<Candle> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(9, 15, 27)
-        window.navigationBarColor = Color.rgb(9, 15, 27)
-        window.decorView.systemUiVisibility = 0
-        buildScreen()
+        window.statusBarColor = Color.rgb(40, 40, 48)
+        window.navigationBarColor = Color.rgb(40, 40, 48)
+        buildDashboard()
         loadMarket()
     }
 
-    private fun buildScreen() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(16))
-            setBackgroundColor(Color.rgb(9, 15, 27))
+    private fun buildDashboard() {
+        val scroll = ScrollView(this).apply { setBackgroundColor(bg); isFillViewport = true }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(18), dp(16), dp(28)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        scroll.addView(root)
+        root.addView(label("ارسلان پلاس ۲", 25f, Color.WHITE, true))
+        root.addView(label("موتور تحلیل محلی • داده بازار زنده", 13f, muted))
+        root.addView(space(14))
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("BTC", "DOGE", "PEPE", "ZEC").forEachIndexed { i, a ->
+            val b = Button(this).apply {
+                text = a; textSize = 14f; isAllCaps = false
+                setTextColor(Color.WHITE); setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(102, 43, 62)))
+                setOnClickListener { symbol = a + "USDT"; loadMarket() }
+            }
+            (if (i < 2) row1 else row2).addView(b, LinearLayout.LayoutParams(0, dp(58), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
         }
-        val scroller = ScrollView(this)
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val heading = TextView(this).apply {
-            text = "ARSALAN PLUS 2"
-            textSize = 23f
-            setTextColor(Color.WHITE)
-            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
-        }
-        content.addView(heading)
-        content.addView(TextView(this).apply {
-            text = "تحلیل‌گر مستقل بازار | پردازش روی دستگاه"
-            textSize = 13f; setTextColor(Color.LTGRAY)
-            setPadding(0, dp(4), 0, dp(14))
-        })
+        root.addView(row1); root.addView(row2)
         val selectors = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        assetSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("BTCUSDT", "DOGEUSDT", "ETHUSDT", "BNBUSDT"))
+        val tf = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("5m","15m","1h","4h","1d","1w"))
+            setSelection(1)
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { interval = listOf("5m","15m","1h","4h","1d","1w")[position]; if (::refresh.isInitialized) loadMarket() }
+            }
         }
-        timeframeSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("5m", "15m", "1h", "4h", "1d"))
-            setSelection(2)
-        }
-        selectors.addView(assetSpinner, LinearLayout.LayoutParams(0, dp(48), 1f))
-        selectors.addView(timeframeSpinner, LinearLayout.LayoutParams(0, dp(48), 1f))
-        content.addView(selectors)
-        refresh = Button(this).apply { text = "دریافت داده و تحلیل محلی"; setOnClickListener { loadMarket() } }
-        content.addView(refresh)
-        status = label("آماده", 12f, Color.LTGRAY)
-        content.addView(status)
-        price = label("--", 25f, Color.WHITE)
-        content.addView(price)
-        chart = CandleChartView(this).apply { setBackgroundColor(Color.rgb(14, 23, 39)) }
-        content.addView(chart, LinearLayout.LayoutParams(-1, dp(260)).apply { topMargin = dp(12); bottomMargin = dp(12) })
-        signal = label("سیگنال: در انتظار داده", 21f, Color.YELLOW)
-        content.addView(signal)
-        detail = label("مدل محلی پس از دریافت کندل‌ها آموزش داده می‌شود.", 14f, Color.LTGRAY)
-        content.addView(detail)
-        content.addView(label("شاخص‌های محلی", 17f, Color.WHITE).apply { setPadding(0, dp(18), 0, dp(6)) })
-        content.addView(label("EMA 20 / EMA 50  •  RSI 14  •  MACD  •  ATR 14", 13f, Color.LTGRAY))
-        content.addView(label("داده‌ها ابتدا از Binance دریافت می‌شوند؛ در صورت خطا، دریافت از Nobitex امتحان می‌شود. آخرین داده ذخیره‌شده برای تحلیل آفلاین باقی می‌ماند.", 12f, Color.GRAY).apply { setPadding(0, dp(18), 0, dp(8)) })
-        scroller.addView(content)
-        root.addView(scroller)
-        setContentView(root)
-    }
-
-    private fun label(value: String, size: Float, color: Int) = TextView(this).apply {
-        text = value; textSize = size; setTextColor(color); setPadding(0, dp(5), 0, dp(5))
+        selectors.addView(label("تایم‌فریم", 14f, muted), LinearLayout.LayoutParams(0, dp(48), 1f))
+        selectors.addView(tf, LinearLayout.LayoutParams(0, dp(48), 1f))
+        root.addView(selectors)
+        refresh = Button(this).apply { text = "به‌روزرسانی داده و تحلیل"; isAllCaps = false; setOnClickListener { loadMarket() } }
+        root.addView(refresh)
+        status = label("در انتظار دریافت داده…", 12f, muted)
+        root.addView(status)
+        root.addView(space(8))
+        val chartCard = card()
+        chartCard.addView(label("نمودار بیت‌کوین • 15m", 19f, Color.WHITE, true))
+        price = label("-- USDT", 25f, Color.WHITE, true)
+        chartCard.addView(price)
+        chartCard.addView(label("منبع داده و تعداد کندل‌های معتبر", 12f, muted))
+        chart = CandleChartView(this).apply { setBackgroundColor(panel) }
+        chartCard.addView(chart, LinearLayout.LayoutParams(-1, dp(300)).apply { topMargin = dp(12) })
+        root.addView(chartCard)
+        root.addView(space(12))
+        val decision = card().apply { setBackgroundColor(Color.rgb(9, 55, 53)); setBackgroundResource(android.R.drawable.dialog_holo_light_frame) }
+        decision.addView(label("تصمیم موتور", 17f, muted, true))
+        signal = label("در انتظار تحلیل", 27f, Color.WHITE, true)
+        decision.addView(signal)
+        confidence = label("وضعیت اعتبارسنجی: در انتظار", 14f, mint)
+        decision.addView(confidence)
+        decision.addView(label("سطح سناریوی فنی با احتمال برد کالیبره‌شده یکسان نیست.", 12f, muted))
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        levels = label("ورود مرجع: —\nحد ضرر: —", 15f, Color.WHITE)
+        grid.addView(levels, LinearLayout.LayoutParams(0, dp(100), 1f))
+        val targets = label("تارگت محلی ۱: —\nتارگت محلی ۲: —", 15f, mint)
+        grid.addView(targets, LinearLayout.LayoutParams(0, dp(100), 1f))
+        decision.addView(grid)
+        decision.addView(label("تارگت‌ها بر اساس ATR محاسبه می‌شوند؛ تضمین سود نیستند.", 12f, muted))
+        root.addView(decision)
+        root.addView(space(12))
+        val ai = card()
+        ai.addView(label("وضعیت هوش مصنوعی", 20f, Color.WHITE, true))
+        ai.addView(label("مدل معتبر برای BTCUSDT هنوز تأیید نشده است. وضعیت: training_or_validation_pending. فقط مدل‌هایی که از آزمون walk-forward و دروازه کیفیت عبور کنند مجاز به تصمیم سیگنال هستند.", 14f, muted))
+        ai.addView(label("موتور محلی اندیکاتورها را محاسبه می‌کند؛ تا زمان تأیید مستقل مدل، خروجی صرفاً سناریوی فنی است و سیگنال معاملاتی تأییدشده صادر نمی‌شود.", 13f, muted))
+        root.addView(ai)
+        root.addView(space(12))
+        val ind = card()
+        ind.addView(label("اندیکاتورهای مورد استفاده موتور محلی", 18f, Color.WHITE, true))
+        indicators = label("EMA 20/50 • MACD • RSI 14 • ADX 14 • DI+/DI- • Donchian 20 • ATR 14", 14f, muted)
+        ind.addView(indicators)
+        root.addView(ind)
+        root.addView(space(12))
+        val detail = card()
+        detail.addView(label("جزئیات تحلیل", 19f, Color.WHITE, true))
+        details = label("پس از دریافت کندل‌ها، جزئیات تحلیل نمایش داده می‌شود.", 14f, muted)
+        detail.addView(details)
+        detail.addView(label("کارمزد محاسباتی: ۰٫۰۵٪ برای هر سمت معامله (۰٫۱۰٪ رفت‌وبرگشت)، پیش از لغزش. معاملات واقعی غیرفعال‌اند.", 13f, muted))
+        root.addView(detail)
+        setContentView(scroll)
     }
 
     private fun loadMarket() {
+        if (!::refresh.isInitialized) return
         refresh.isEnabled = false
-        status.text = "در حال دریافت داده و اجرای تحلیل روی گوشی…"
-        val symbol = assetSpinner.selectedItem.toString()
-        val interval = timeframeSpinner.selectedItem.toString()
+        status.text = "در حال دریافت داده…"
+        val s = if (::symbol.isInitialized) symbol else "BTCUSDT"
+        val t = if (::interval.isInitialized) interval else "15m"
+        symbol = s; interval = t
         worker.execute {
-            val result = MarketEngine.load(this, symbol, interval)
+            val result = MarketEngine.load(this, s, t)
+            val a = if (result.candles.isNotEmpty()) LocalModel.analyze(result.candles) else null
             runOnUiThread {
                 refresh.isEnabled = true
-                currentCandles = result.candles
-                if (result.candles.isEmpty()) {
-                    status.text = "داده‌ای در دسترس نیست: ${result.source}"
-                    signal.text = "سیگنال: نامشخص"
-                    return@runOnUiThread
-                }
-                val analysis = LocalModel.analyze(result.candles)
-                val last = result.candles.last()
-                status.text = "منبع: ${result.source}  |  تعداد کندل: ${result.candles.size}  |  مدل: آموزش محلی"
-                price.text = "${symbol}: ${"%.6f".format(last.close)}"
-                chart.setCandles(result.candles)
-                val color = when (analysis.signal) { "LONG" -> Color.rgb(54, 220, 145); "SHORT" -> Color.rgb(255, 100, 100); else -> Color.YELLOW }
-                signal.setTextColor(color)
-                signal.text = "سیگنال: ${analysis.signal}  |  احتمال صعود: ${"%.1f".format(analysis.probability * 100)}٪"
-                detail.text = "RSI: ${"%.1f".format(analysis.rsi)}   EMA20: ${"%.6f".format(analysis.ema20)}   EMA50: ${"%.6f".format(analysis.ema50)}\nMACD: ${"%.6f".format(analysis.macd)}   ATR14: ${"%.6f".format(analysis.atr)}\nنمونه‌های آموزش: ${analysis.samples}  |  افق پیش‌بینی: 3 کندل"
+                candles = result.candles
+                if (a == null || candles.isEmpty()) { status.text = "داده ناموجود: ${result.source}"; return@runOnUiThread }
+                val last = candles.last()
+                status.text = "منبع: ${result.source} • ${candles.size} کندل • ${s} / ${t}"
+                price.text = "${"%,.2f".format(last.close)} USDT"
+                chart.setCandles(candles)
+                val direction = if (a.ema20 < a.ema50) "فروش" else "خرید"
+                signal.text = "▼  سناریوی ${direction}"
+                signal.setTextColor(if (direction == "فروش") Color.rgb(255, 91, 125) else mint)
+                confidence.text = "مدل AI: در انتظار اعتبارسنجی • موتور محلی فعال"
+                val entry = last.close
+                val stop = if (direction == "فروش") entry + 1.5 * a.atr else entry - 1.5 * a.atr
+                val tp1 = if (direction == "فروش") entry - 1.0 * a.atr else entry + a.atr
+                val tp2 = if (direction == "فروش") entry - 2.0 * a.atr else entry + 2.0 * a.atr
+                levels.text = "ورود مرجع\n${"%,.2f".format(entry)}\nحد ضرر\n${"%,.2f".format(stop)}"
+                (decisionTargets()).text = "تارگت محلی ۱\n${"%,.2f".format(tp1)}\nتارگت محلی ۲\n${"%,.2f".format(tp2)}"
+                details.text = "EMA20: ${"%.4f".format(a.ema20)} • EMA50: ${"%.4f".format(a.ema50)}\nRSI14: ${"%.1f".format(a.rsi)} • MACD: ${"%.5f".format(a.macd)} • ATR14: ${"%.4f".format(a.atr)}\nنمونه‌های تاریخی محلی: ${a.samples} • افق برچسب‌گذاری: ۳ کندل"
             }
         }
     }
 
+    private fun decisionTargets(): TextView {
+        // The second column is the final child of the decision grid.
+        val root = (findViewById<View>(android.R.id.content) as android.view.ViewGroup).getChildAt(0) as ScrollView
+        val ll = root.getChildAt(0) as LinearLayout
+        val decision = ll.getChildAt(9) as LinearLayout
+        val grid = decision.getChildAt(4) as LinearLayout
+        return grid.getChildAt(1) as TextView
+    }
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16))
+        setBackgroundColor(panel); background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(panel); setStroke(dp(1), Color.rgb(43, 60, 82)) }
+    }
+    private fun label(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = s; textSize = size; setTextColor(color); gravity = Gravity.RIGHT
+        setPadding(dp(2), dp(7), dp(2), dp(7))
+        if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    private fun space(n: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(n)) }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     override fun onDestroy() { worker.shutdownNow(); super.onDestroy() }
 }
