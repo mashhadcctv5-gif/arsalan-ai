@@ -2,9 +2,9 @@ name: Build ARSLAN PLUS 3 Android APK
 
 on:
   push:
-    branches: [arslan-plus-3-standalone-20261229]
+    branches: [main]
     paths:
-      - "ARSLAN_PLUS_3_ANDROID_SOURCE.part*"
+      - ".github/workflows/build-arslan-plus-3.yml"
       - ".github/workflows/build-arslan-plus-3.yml"
   workflow_dispatch:
 
@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout isolated Plus 3 branch
         uses: actions/checkout@v4
+        with:
+          ref: arslan-plus-3-standalone-20261229
       - name: Restore Android Studio source archive
         shell: bash
         run: |
