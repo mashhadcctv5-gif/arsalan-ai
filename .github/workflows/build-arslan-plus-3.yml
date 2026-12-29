@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout isolated Plus 3 branch
+        # Keep the existing Plus 2 and main Android sources out of this build.
         uses: actions/checkout@v4
 
       - name: Restore Android Studio source archive
