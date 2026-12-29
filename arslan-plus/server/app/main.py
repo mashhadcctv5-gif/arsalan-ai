@@ -755,7 +755,8 @@ async def actionable_signal(
     ind = calculate_indicators(candles)
     if ind.get("status") != "ready" or ind.get("atr_14") is None:
         return {"symbol": symbol, "decision": "WAIT", "reason": "insufficient_indicator_history",
-                "provider": provider, "indicators": ind}
+                "provider": provider, "as_of": candles[-1]["timestamp"],
+                "candles": candles, "indicators": ind}
     price = float(candles[-1]["close"])
     atr = float(ind["atr_14"])
     ema = ind["ema"]
@@ -816,6 +817,7 @@ async def actionable_signal(
     return {
         "symbol": symbol, "timeframe": timeframe, "provider": provider,
         "fallback_used": provider == "nobitex", "as_of": candles[-1]["timestamp"],
+        "candles": candles,
         "price": price, "decision": decision,
         "decision_engine": "validated_ml_model_with_rule_confirmation",
         "ai_model": ai_prediction,
