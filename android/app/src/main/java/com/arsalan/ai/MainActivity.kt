@@ -153,7 +153,8 @@ class MainActivity : Activity() {
                 levels.text = "ورود مرجع\n${"%,.2f".format(entry)}\nحد ضرر\n${"%,.2f".format(stop)}"
                 targets.text = "تارگت محلی ۱\n${"%,.2f".format(tp1)}\nتارگت محلی ۲\n${"%,.2f".format(tp2)}"
                 chart.setLevels(entry, stop, tp1, tp2)
-                details.text = "EMA20: ${"%.4f".format(a.ema20)} • EMA50: ${"%.4f".format(a.ema50)}\nRSI14: ${"%.1f".format(a.rsi)} • MACD: ${"%.5f".format(a.macd)} • ATR14: ${"%.4f".format(a.atr)}\nنمونه‌های تاریخی محلی: ${a.samples} • افق برچسب‌گذاری: ۳ کندل"
+                indicators.text = "EMA20/50 • MACD • RSI14 • ADX14: ${"%.1f".format(a.adx)} • DI+: ${"%.1f".format(a.plusDi)} • DI-: ${"%.1f".format(a.minusDi)} • Donchian20: ${"%,.2f".format(a.donchianLow)} – ${"%,.2f".format(a.donchianHigh)} • ATR14"
+                details.text = "EMA20: ${"%.4f".format(a.ema20)} • EMA50: ${"%.4f".format(a.ema50)}\nRSI14: ${"%.1f".format(a.rsi)} • MACD: ${"%.5f".format(a.macd)} • ATR14: ${"%.4f".format(a.atr)}\nADX14: ${"%.1f".format(a.adx)} • DI+: ${"%.1f".format(a.plusDi)} • DI-: ${"%.1f".format(a.minusDi)}\nDonchian20: ${"%,.2f".format(a.donchianLow)} – ${"%,.2f".format(a.donchianHigh)}\nنمونه‌های آموزشی محلی: ${a.samples} • مدل نیازمند آزمون walk-forward است."
             }
         }
     }
