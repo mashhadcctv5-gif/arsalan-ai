@@ -425,6 +425,8 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
                        neutral_threshold: float = 0.002,
                        artifact_path: str | None = None,
                        symbol: str = "BTCUSDT",
+                       timeframe: str = "15m",
+                       provider: str = "unknown",
                        fee_bps_per_side: float = 5.0,
                        slippage_bps_per_side: float | None = None,
                        cost_buffer_bps: float = 2.0,
@@ -870,9 +872,30 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     if artifact_path and gate_passed:
         target = Path(artifact_path)
         target.parent.mkdir(parents=True, exist_ok=True)
+        fingerprint_rows = np.asarray([
+            [float(c["timestamp"]), float(c["open"]), float(c["high"]),
+             float(c["low"]), float(c["close"]), float(c["volume"])]
+            for c in candles
+        ], dtype=np.float64)
+        artifact_metadata = {
+            "schema_version": 2,
+            "symbol": str(normalized_symbol),
+            "timeframe": str(timeframe),
+            "provider": str(provider).strip().lower(),
+            "horizon_candles": int(horizon),
+            "feature_names": list(FEATURE_NAMES),
+            "training_data_fingerprint": hashlib.sha256(fingerprint_rows.tobytes()).hexdigest(),
+        }
+        # The provider is part of the persisted model identity. A model trained
+        # on one exchange must never be silently reused on another exchange.
+        final_model.arslan_artifact_metadata_ = artifact_metadata
         joblib.dump(final_model, target)
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
-        artifact = {"path": str(target), "sha256": digest, "role": "research_candidate_not_live_approved"}
+        artifact = {
+            "path": str(target), "sha256": digest,
+            "role": "research_candidate_not_live_approved",
+            "metadata": artifact_metadata,
+        }
     # The latest candle has no future label; calculate its features from data
     # available up to and including that candle only.
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
@@ -975,22 +998,60 @@ def train_walk_forward(candles: list[dict[str, Any]], horizon: int = 3,
     }
 
 
-def is_compatible_artifact(artifact_path: str) -> bool:
-    """Return whether a persisted candidate matches the current 17-feature schema."""
+def is_compatible_artifact(
+    artifact_path: str,
+    expected_provider: str | None = None,
+    expected_symbol: str | None = None,
+    expected_timeframe: str | None = None,
+) -> bool:
+    """Validate feature schema and the market/provider identity of a saved candidate."""
     try:
         model = joblib.load(artifact_path)
         imputer = model.named_steps.get("imputer") if hasattr(model, "named_steps") else None
         fitted_features = len(imputer.statistics_) if imputer is not None and hasattr(imputer, "statistics_") else None
-        return fitted_features == len(FEATURE_NAMES)
+        metadata = getattr(model, "arslan_artifact_metadata_", None)
+        if fitted_features != len(FEATURE_NAMES) or not isinstance(metadata, dict):
+            return False
+        if metadata.get("schema_version") != 2 or metadata.get("feature_names") != list(FEATURE_NAMES):
+            return False
+        if metadata.get("provider") not in ("binance", "nobitex") or not metadata.get("training_data_fingerprint"):
+            return False
+        if expected_provider and metadata.get("provider") != str(expected_provider).lower():
+            return False
+        if expected_symbol and metadata.get("symbol") != str(expected_symbol).upper():
+            return False
+        if expected_timeframe and metadata.get("timeframe") != str(expected_timeframe):
+            return False
+        return True
     except Exception:
         return False
 
 
-def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> dict[str, Any]:
-    """Predict the next horizon class from a previously validated, persisted model."""
+def predict_from_artifact(
+    candles: list[dict[str, Any]],
+    artifact_path: str,
+    expected_provider: str | None = None,
+    expected_symbol: str | None = None,
+    expected_timeframe: str | None = None,
+) -> dict[str, Any]:
+    """Predict only when the saved candidate matches the selected market-data source."""
     if len(candles) < 400:
         return {"status": "insufficient_history", "decision": "WAIT"}
     model = joblib.load(artifact_path)
+    metadata = getattr(model, "arslan_artifact_metadata_", None)
+    if not isinstance(metadata, dict) or metadata.get("schema_version") != 2:
+        return {"status": "incompatible_artifact", "decision": "WAIT"}
+    if metadata.get("feature_names") != list(FEATURE_NAMES):
+        return {"status": "incompatible_artifact", "decision": "WAIT"}
+    if metadata.get("provider") not in ("binance", "nobitex") or not metadata.get("training_data_fingerprint"):
+        return {"status": "incompatible_artifact", "decision": "WAIT"}
+    if expected_provider and metadata.get("provider") != str(expected_provider).lower():
+        return {"status": "provider_mismatch", "decision": "WAIT",
+                "artifact_provider": metadata.get("provider"), "selected_provider": expected_provider}
+    if expected_symbol and metadata.get("symbol") != str(expected_symbol).upper():
+        return {"status": "symbol_mismatch", "decision": "WAIT"}
+    if expected_timeframe and metadata.get("timeframe") != str(expected_timeframe):
+        return {"status": "timeframe_mismatch", "decision": "WAIT"}
     close = np.asarray([float(c["close"]) for c in candles], dtype=float)
     high = np.asarray([float(c["high"]) for c in candles], dtype=float)
     low = np.asarray([float(c["low"]) for c in candles], dtype=float)
@@ -1069,5 +1130,8 @@ def predict_from_artifact(candles: list[dict[str, Any]], artifact_path: str) -> 
         "confidence_tier": "BOLD" if decision != "WAIT" and confidence > BOLD_CONFIDENCE_THRESHOLD else ("STANDARD" if decision != "WAIT" else "NO_SIGNAL"),
         "probabilities": probabilities,
         "market_regime": regime,
+        "provider": metadata.get("provider"),
+        "symbol": metadata.get("symbol"),
+        "timeframe": metadata.get("timeframe"),
         "artifact": str(artifact_path),
     }

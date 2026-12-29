@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .ml_engine import train_walk_forward, predict_from_artifact, is_compatible_artifact
 from .indicator_engine import calculate_indicators
@@ -26,7 +27,7 @@ BINANCE_URL = "https://api.binance.com/api/v3/klines"
 BINANCE_DATA_URL = "https://data-api.binance.vision/api/v3/klines"
 NOBITEX_URL = "https://apiv2.nobitex.ir/market/udf/history"
 TIMEFRAMES = {"5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1w"}
-NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D"}
+NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D", "1w": "D"}
 INTERVAL_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000, "1w": 604_800_000}
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{5,20}$")
 ACTIVE_SYMBOLS = ("BTCUSDT", "DOGEUSDT", "ZECUSDT", "PEPEUSDT")
@@ -59,7 +60,29 @@ def _validate_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return clean
 
 
+def _current_candle_open_ms(timeframe: str, now_ms: int | None = None) -> int:
+    now_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+    if timeframe == "1w":
+        now = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
+        monday = now.date() - timedelta(days=now.weekday())
+        return int(datetime(monday.year, monday.month, monday.day, tzinfo=timezone.utc).timestamp() * 1000)
+    interval_ms = INTERVAL_MS[timeframe]
+    return (now_ms // interval_ms) * interval_ms
+
+
+def _closed_candles(rows: list[dict[str, Any]], timeframe: str) -> list[dict[str, Any]]:
+    # Provider candle opens can be timezone-aligned differently. A candle is
+    # closed only after its full interval has elapsed, independent of UTC grid.
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    interval_ms = INTERVAL_MS[timeframe]
+    return _validate_candles([
+        row for row in rows
+        if int(row["timestamp"]) + interval_ms <= now_ms
+    ])
+
+
 async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any]]:
+    timeframe = interval
     params = {"symbol": symbol, "interval": interval, "limit": limit}
     errors = []
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -70,7 +93,7 @@ async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any
                 payload = response.json()
                 rows = [{"timestamp": int(x[0]), "open": x[1], "high": x[2],
                          "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
-                return _validate_candles(rows)
+                return _closed_candles(rows, timeframe)
             except Exception as exc:
                 errors.append(f"{endpoint}: {type(exc).__name__}: {str(exc)[:180]}")
     raise RuntimeError("Binance endpoints unavailable: " + " | ".join(errors))
@@ -79,8 +102,8 @@ async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any
 async def _binance_history(symbol: str, timeframe: str, days: int) -> list[dict[str, Any]]:
     interval_ms = INTERVAL_MS[timeframe]
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    # Exclude the currently forming candle to avoid look-ahead from incomplete OHLCV.
-    end_ms = (now_ms // interval_ms) * interval_ms - 1
+    # Use exchange-aligned weekly boundaries and exclude every forming candle.
+    end_ms = _current_candle_open_ms(timeframe, now_ms) - 1
     start_ms = end_ms - days * 86_400_000
     expected = days * 86_400_000 // interval_ms
     if expected > 50_000:
@@ -109,7 +132,7 @@ async def _binance_history(symbol: str, timeframe: str, days: int) -> list[dict[
                         break
                     cursor = next_cursor
                 unique = {int(row["timestamp"]): row for row in rows}
-                return _validate_candles([unique[t] for t in sorted(unique)])
+                return _closed_candles([unique[t] for t in sorted(unique)], timeframe)
             except Exception as exc:
                 errors.append(f"{endpoint}: {type(exc).__name__}: {str(exc)[:180]}")
     raise RuntimeError("Binance historical endpoints unavailable: " + " | ".join(errors))
@@ -120,19 +143,65 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
     if resolution is None:
         raise ValueError(f"Nobitex fallback does not support timeframe {timeframe}")
     now = int(datetime.now(timezone.utc).timestamp())
+    requested_countback = min(limit * 7 + 7, 20_000) if timeframe == "1w" else min(limit, 20_000)
+    page_size = min(500, requested_countback)
+    collected: dict[int, dict[str, Any]] = {}
     async with httpx.AsyncClient(timeout=12.0) as client:
-        response = await client.get(NOBITEX_URL, params={"symbol": symbol, "resolution": resolution, "to": now, "countback": limit})
-        response.raise_for_status()
-        payload = response.json()
-    if payload.get("s") != "ok":
-        raise ValueError(f"Nobitex returned status {payload.get('s', 'unknown')}")
-    keys = ("t", "o", "h", "l", "c", "v")
-    if any(k not in payload for k in keys):
-        raise ValueError("Nobitex response is missing OHLCV fields")
-    if len({len(payload[k]) for k in keys}) != 1:
-        raise ValueError("Nobitex OHLCV arrays have different lengths")
-    rows = [{"timestamp": int(payload["t"][i]) * 1000, "open": payload["o"][i], "high": payload["h"][i], "low": payload["l"][i], "close": payload["c"][i], "volume": payload["v"][i]} for i in range(len(payload["t"]))]
-    return _validate_candles(rows)
+        for page in range(1, max(2, math.ceil(requested_countback / page_size) + 1)):
+            response = await client.get(
+                NOBITEX_URL,
+                params={
+                    "symbol": symbol, "resolution": resolution, "to": now,
+                    "countback": page_size, "page": page,
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("s") != "ok":
+                if page == 1:
+                    raise ValueError(f"Nobitex returned status {payload.get('s', 'unknown')}")
+                break
+            keys = ("t", "o", "h", "l", "c", "v")
+            if any(k not in payload for k in keys):
+                raise ValueError("Nobitex response is missing OHLCV fields")
+            lengths = {len(payload[k]) for k in keys}
+            if len(lengths) != 1:
+                raise ValueError("Nobitex OHLCV arrays have different lengths")
+            page_rows = [
+                {"timestamp": int(payload["t"][i]) * 1000, "open": payload["o"][i],
+                 "high": payload["h"][i], "low": payload["l"][i],
+                 "close": payload["c"][i], "volume": payload["v"][i]}
+                for i in range(len(payload["t"]))
+            ]
+            if not page_rows:
+                break
+            previous_count = len(collected)
+            for row in page_rows:
+                collected[int(row["timestamp"])] = row
+            if len(collected) == previous_count or len(page_rows) < page_size:
+                break
+    rows = [collected[t] for t in sorted(collected)]
+    if timeframe == "1w":
+        weekly: dict[int, dict[str, Any]] = {}
+        tehran = ZoneInfo("Asia/Tehran")
+        for row in rows:
+            dt = datetime.fromtimestamp(int(row["timestamp"]) / 1000, tz=timezone.utc).astimezone(tehran)
+            monday = dt.date() - timedelta(days=dt.weekday())
+            local_open = datetime(monday.year, monday.month, monday.day, tzinfo=tehran)
+            bucket = int(local_open.astimezone(timezone.utc).timestamp() * 1000)
+            if bucket not in weekly:
+                weekly[bucket] = {
+                    "timestamp": bucket, "open": row["open"], "high": row["high"],
+                    "low": row["low"], "close": row["close"], "volume": row["volume"],
+                }
+            else:
+                bar = weekly[bucket]
+                bar["high"] = max(float(bar["high"]), float(row["high"]))
+                bar["low"] = min(float(bar["low"]), float(row["low"]))
+                bar["close"] = row["close"]
+                bar["volume"] = float(bar["volume"]) + float(row["volume"])
+        rows = [weekly[key] for key in sorted(weekly)]
+    return _closed_candles(rows, timeframe)
 
 
 def _ema(values: list[float], period: int) -> list[float | None]:
@@ -266,55 +335,122 @@ def active_assets():
     }
 
 
-def _latest_model_artifact(symbol: str, timeframe: str = PRIMARY_TIMEFRAME) -> Path | None:
+def _latest_model_artifact(
+    symbol: str,
+    timeframe: str = PRIMARY_TIMEFRAME,
+    provider: str | None = None,
+) -> Path | None:
     folder = Path("/data/models/candidates")
-    candidates = sorted(folder.glob(f"{symbol}_{timeframe}_*.joblib"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
-    # Ignore persistent-volume artifacts trained with the obsolete feature schema.
-    return next((candidate for candidate in candidates if is_compatible_artifact(str(candidate))), None)
+    pattern = (
+        f"{symbol}_{timeframe}_{str(provider).lower()}_*.joblib"
+        if provider else f"{symbol}_{timeframe}_*.joblib"
+    )
+    candidates = sorted(
+        folder.glob(pattern),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    ) if folder.exists() else []
+    return next((
+        candidate for candidate in candidates
+        if is_compatible_artifact(
+            str(candidate), expected_provider=provider,
+            expected_symbol=symbol, expected_timeframe=timeframe,
+        )
+    ), None)
 
 
 @app.get("/v1/intelligence/status")
 def intelligence_status():
     active = {}
     for symbol in ACTIVE_SYMBOLS:
-        artifact = _latest_model_artifact(symbol, PRIMARY_TIMEFRAME)
-        active[symbol] = {"status": "loaded_candidate_available" if artifact else "waiting_for_validated_candidate",
-                          "artifact": artifact.name if artifact else None}
+        by_provider = {}
+        for provider in ("binance", "nobitex"):
+            artifact = _latest_model_artifact(symbol, PRIMARY_TIMEFRAME, provider)
+            by_provider[provider] = {
+                "status": "loaded_candidate_available" if artifact else "waiting_for_validated_candidate",
+                "artifact": artifact.name if artifact else None,
+            }
+        any_artifact = any(item["artifact"] for item in by_provider.values())
+        active[symbol] = {
+            "status": "loaded_candidate_available" if any_artifact else "waiting_for_validated_candidate",
+            "artifacts_by_provider": by_provider,
+        }
     ready = any(item["status"] == "loaded_candidate_available" for item in active.values())
     return {"feature_engine": "implemented", "predictive_model": "research_model_available" if ready else "training_or_validation_pending",
             "active_models": active, "decision": "AI_MODEL_REQUIRED", "live_execution": False,
             "note": "Only artifacts that passed the walk-forward quality gate are eligible for signal decisions."}
 
 
-async def _get_market_data(symbol: str, timeframe: str, limit: int):
+def _normalize_provider_mode(provider: str = "auto", providers: str | None = None) -> str:
+    mode = str(providers or provider or "auto").strip().lower()
+    if mode not in ("auto", "binance", "nobitex"):
+        raise HTTPException(status_code=400, detail="Provider must be auto, binance, or nobitex")
+    return mode
+
+
+async def _get_market_data(
+    symbol: str, timeframe: str, limit: int, provider_mode: str = "auto"
+):
     symbol = symbol.upper()
     if not SYMBOL_RE.fullmatch(symbol) or symbol not in ACTIVE_SYMBOLS:
         raise HTTPException(status_code=400, detail="Unsupported asset. Active assets: BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe. Use: {', '.join(TIMEFRAMES)}")
-    primary_error = None
+    mode = _normalize_provider_mode(provider_mode)
+    if mode == "binance":
+        try:
+            candles = await _binance(symbol, TIMEFRAMES[timeframe], limit)
+            return symbol, candles, "binance", None
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail={
+                "message": "Selected Binance provider is unavailable or returned invalid candles.",
+                "binance_error": f"{type(exc).__name__}: {str(exc)[:240]}",
+            }) from exc
+    if mode == "nobitex":
+        try:
+            candles = await _nobitex(symbol, timeframe, limit)
+            return symbol, candles, "nobitex", None
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail={
+                "message": "Selected Nobitex provider is unavailable or returned invalid candles.",
+                "nobitex_error": f"{type(exc).__name__}: {str(exc)[:240]}",
+            }) from exc
+
     try:
         candles = await _binance(symbol, TIMEFRAMES[timeframe], limit)
-        provider = "binance"
+        return symbol, candles, "binance", None
     except Exception as exc:
         primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
         try:
             candles = await _nobitex(symbol, timeframe, limit)
-            provider = "nobitex"
+            return symbol, candles, "nobitex", primary_error
         except Exception as fallback_exc:
-            raise HTTPException(status_code=502, detail={"message": "Both market data providers failed validation or were unavailable.", "binance_error": primary_error, "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}"}) from fallback_exc
-    return symbol, candles, provider, primary_error
+            raise HTTPException(status_code=502, detail={
+                "message": "Both market data providers failed validation or were unavailable.",
+                "binance_error": primary_error,
+                "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
+            }) from fallback_exc
 
 
 @app.get("/v1/market/candles")
-async def market_candles(symbol: str = Query("BTCUSDT", min_length=5, max_length=20), timeframe: str = Query("1h"), limit: int = Query(200, ge=20, le=500)):
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+async def market_candles(
+    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
+    timeframe: str = Query("1h"), limit: int = Query(200, ge=20, le=500),
+    provider: str = Query("auto"), providers: str | None = Query(None),
+):
+    mode = _normalize_provider_mode(provider, providers)
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit, mode)
     return {"symbol": symbol, "timeframe": timeframe, "provider": provider, "fallback_used": provider == "nobitex", "primary_error": primary_error, "count": len(candles), "quality": "validated_ohlcv", "candles": candles, "fetched_at": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/v1/analysis/features")
-async def market_features(symbol: str = Query("BTCUSDT", min_length=5, max_length=20), timeframe: str = Query("1h"), limit: int = Query(200, ge=50, le=500)):
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+async def market_features(
+    symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
+    timeframe: str = Query("1h"), limit: int = Query(200, ge=50, le=500),
+    provider: str = Query("auto"), providers: str | None = Query(None),
+):
+    mode = _normalize_provider_mode(provider, providers)
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit, mode)
     return {
         "symbol": symbol,
         "timeframe": timeframe,
@@ -332,8 +468,10 @@ async def indicator_analysis(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
     limit: int = Query(500, ge=20, le=500),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit)
+    mode = _normalize_provider_mode(provider, providers)
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, limit, mode)
     return {
         "symbol": symbol,
         "timeframe": timeframe,
@@ -356,18 +494,21 @@ async def model_analysis(
     stop_loss_atr: float = Query(1.5, ge=0.5, le=3.0),
     target_atr: float = Query(1.5, ge=0.5, le=3.0),
     regime_filter: bool = Query(True),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
+    mode = _normalize_provider_mode(provider, providers)
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported market or timeframe")
-    # Respect Binance's 20,000-candle cap without silently falling back to a
-    # tiny Nobitex sample for shorter timeframes such as 5m.
+    # Respect Binance's 50,000-candle historical cap. Nobitex history is
+    # separately paginated and capped by its provider-specific request budget.
     max_window_days = max(7, int(50_000 * INTERVAL_MS[timeframe] / 86_400_000))
     effective_days = min(days, max_window_days)
-    symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days)
+    symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe, effective_days, mode)
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=neutral_threshold,
-        symbol=symbol, fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr, target_atr=target_atr,
+        symbol=symbol, timeframe=timeframe, provider=provider,
+        fee_bps_per_side=5.0, stop_loss_atr=stop_loss_atr, target_atr=target_atr,
         regime_filter=regime_filter,
     )
     return {
@@ -379,6 +520,7 @@ async def model_analysis(
         "requested_days": days,
         "effective_days": effective_days,
         "actual_candle_count": len(candles),
+        "actual_window_days": round((candles[-1]["timestamp"] - candles[0]["timestamp"]) / 86_400_000, 2),
         "as_of": candles[-1]["timestamp"],
         "model": result,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -394,7 +536,9 @@ async def historical_backtest(
     days: int = Query(90, ge=7, le=180),
     fee_bps: float = Query(5.0, ge=0.0, le=100.0),
     slippage_bps: float | None = Query(None, ge=0.0, le=100.0),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
+    mode = _normalize_provider_mode(provider, providers)
     symbol = symbol.upper()
     if not SYMBOL_RE.fullmatch(symbol):
         raise HTTPException(status_code=400, detail="Invalid symbol format")
@@ -406,27 +550,34 @@ async def historical_backtest(
     if slippage_bps is None:
         slippage_bps = 3.0 if symbol == "BTCUSDT" else 5.0
     primary_error = None
-    try:
+    nobitex_countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
+    if mode == "binance":
         candles = await _binance_history(symbol, timeframe, days)
         provider = "binance"
-    except HTTPException:
-        raise
-    except Exception as exc:
-        primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+    elif mode == "nobitex":
+        candles = await _nobitex(symbol, timeframe, nobitex_countback)
+        provider = "nobitex"
+    else:
         try:
-            candles = await _nobitex(symbol, timeframe, min(days * 86_400_000 // INTERVAL_MS[timeframe], 50_000))
-            provider = "nobitex"
-        except Exception as fallback_exc:
-            raise HTTPException(status_code=502, detail={
-                "message": "Historical backtest data unavailable from both providers.",
-                "binance_error": primary_error,
-                "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
-            }) from fallback_exc
+            candles = await _binance_history(symbol, timeframe, days)
+            provider = "binance"
+        except Exception as exc:
+            primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+            try:
+                candles = await _nobitex(symbol, timeframe, nobitex_countback)
+                provider = "nobitex"
+            except Exception as fallback_exc:
+                raise HTTPException(status_code=502, detail={
+                    "message": "Historical backtest data unavailable from both providers.",
+                    "binance_error": primary_error,
+                    "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
+                }) from fallback_exc
     result = await asyncio.to_thread(compare_strategies, candles, timeframe, fee_bps, slippage_bps)
     return {
         "symbol": symbol, "provider": provider, "fallback_used": provider == "nobitex",
         "primary_error": primary_error, "requested_days": days,
         "actual_candle_count": len(candles),
+        "actual_window_days": round((candles[-1]["timestamp"] - candles[0]["timestamp"]) / 86_400_000, 2),
         "cost_profile": {
             "fee_bps_per_side": fee_bps,
             "slippage_bps_per_side": slippage_bps,
@@ -456,62 +607,79 @@ LEARNING_HORIZON_BY_SYMBOL = {
 }
 
 
-async def _get_learning_data(symbol: str, timeframe: str, days: int | None = None):
-    """Fetch a meaningful historical window for model training, not only the latest 500 bars."""
+async def _get_learning_data(
+    symbol: str, timeframe: str, days: int | None = None, provider_mode: str = "auto"
+):
+    """Fetch closed historical candles from the requested exchange, or primary/fallback in auto mode."""
     days = LEARNING_TRAINING_DAYS if days is None else max(7, min(int(days), 520))
-    primary_error = None
+    mode = _normalize_provider_mode(provider_mode)
+    countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 5_000)
+
+    if mode == "binance":
+        return symbol, await _binance_history(symbol, timeframe, days), "binance", None
+    if mode == "nobitex":
+        return symbol, await _nobitex(symbol, timeframe, countback), "nobitex", None
+
     try:
         candles = await _binance_history(symbol, timeframe, days)
-        provider = "binance"
+        return symbol, candles, "binance", None
     except Exception as exc:
         primary_error = f"{type(exc).__name__}: {str(exc)[:240]}"
-        countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
         try:
             candles = await _nobitex(symbol, timeframe, countback)
-            provider = "nobitex"
-            # Drop a potentially still-forming candle from the fallback feed.
-            interval_ms = INTERVAL_MS[timeframe]
-            current_open = (int(datetime.now(timezone.utc).timestamp() * 1000) // interval_ms) * interval_ms
-            candles = [c for c in candles if int(c["timestamp"]) < current_open]
-            candles = _validate_candles(candles)
+            return symbol, candles, "nobitex", primary_error
         except Exception as fallback_exc:
             raise HTTPException(status_code=502, detail={
                 "message": "Historical learning data unavailable from Binance and Nobitex.",
                 "binance_error": primary_error,
                 "nobitex_error": f"{type(fallback_exc).__name__}: {str(fallback_exc)[:240]}",
             }) from fallback_exc
-    return symbol, candles, provider, primary_error
 
 
-async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500):
+async def _run_learning_cycle(
+    symbol: str = "BTCUSDT", timeframe: str = "15m", limit: int = 500,
+    provider_mode: str = "auto",
+):
     symbol = symbol.upper()
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported learning market or timeframe")
-    symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
-    outcomes = await asyncio.to_thread(settle_signal_predictions, symbol, timeframe, candles)
+    symbol, candles, provider, primary_error = await _get_learning_data(
+        symbol, timeframe, provider_mode=provider_mode
+    )
+    outcomes = await asyncio.to_thread(
+        settle_signal_predictions, symbol, timeframe, candles, provider=provider
+    )
     horizon = LEARNING_HORIZON_BY_SYMBOL.get(symbol, 3)
-    artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
+    artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_{provider}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
         train_walk_forward, candles, horizon=horizon, neutral_threshold=0.002,
-        artifact_path=artifact_path, symbol=symbol, fee_bps_per_side=5.0,
+        artifact_path=artifact_path, symbol=symbol, timeframe=timeframe,
+        provider=provider, fee_bps_per_side=5.0,
     )
     saved = record_training_run(symbol, timeframe, provider, len(candles), result)
     saved["primary_error"] = primary_error
-    saved["training_window_days"] = LEARNING_TRAINING_DAYS
+    saved["training_window_days_requested"] = LEARNING_TRAINING_DAYS
+    saved["training_window_days_actual"] = round(
+        (candles[-1]["timestamp"] - candles[0]["timestamp"]) / 86_400_000, 2
+    )
     saved["training_horizon_candles"] = horizon
     saved["signal_outcomes_settled_this_cycle"] = outcomes["settled"]
     saved["signal_outcomes_pending"] = outcomes["pending"]
 
     # Autonomous market scan: record one validated-model prediction per closed candle.
-    artifact = _latest_model_artifact(symbol, timeframe)
+    artifact = _latest_model_artifact(symbol, timeframe, provider)
     if artifact is not None:
-        prediction = await asyncio.to_thread(predict_from_artifact, candles, str(artifact))
+        prediction = await asyncio.to_thread(
+            predict_from_artifact, candles, str(artifact),
+            expected_provider=provider, expected_symbol=symbol, expected_timeframe=timeframe,
+        )
         if prediction.get("status") == "loaded_validated_artifact":
             await asyncio.to_thread(
                 record_signal_prediction, symbol, timeframe, int(candles[-1]["timestamp"]),
                 str(prediction.get("predicted_class", "neutral")),
                 float(prediction.get("confidence", 0.0)),
                 float(candles[-1]["close"]), int(prediction.get("horizon_candles", horizon)),
+                provider=provider,
             )
             saved["automatic_signal_scan"] = {
                 "status": "prediction_recorded",
@@ -527,14 +695,22 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
 
 
 async def _learning_loop():
+    # Train provider-specific candidates in alternating cycles. This keeps both
+    # exchanges represented without doubling the workload of every cycle.
+    provider_modes = ("binance", "nobitex")
+    cycle_index = 0
     while True:
+        provider_mode = provider_modes[cycle_index % len(provider_modes)]
         _learning_runtime["state"] = "training"
+        _learning_runtime["provider_mode"] = provider_mode
         _learning_runtime["last_cycle_started"] = datetime.now(timezone.utc).isoformat()
         cycle_results = {}
         cycle_errors = {}
         for symbol in ACTIVE_SYMBOLS:
             try:
-                cycle_results[symbol] = await _run_learning_cycle(symbol, PRIMARY_TIMEFRAME)
+                cycle_results[symbol] = await _run_learning_cycle(
+                    symbol, PRIMARY_TIMEFRAME, provider_mode=provider_mode
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -543,6 +719,7 @@ async def _learning_loop():
         _learning_runtime["last_error"] = cycle_errors or None
         _learning_runtime["last_cycle_completed"] = datetime.now(timezone.utc).isoformat()
         _learning_runtime["state"] = "waiting_for_next_cycle" if not cycle_errors else "completed_with_errors"
+        cycle_index += 1
         await asyncio.sleep(LEARNING_INTERVAL_SECONDS)
 
 
@@ -582,26 +759,31 @@ async def train_now(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
     limit: int = Query(500, ge=220, le=500),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
+    mode = _normalize_provider_mode(provider, providers)
     normalized = symbol.upper()
     if normalized not in ACTIVE_SYMBOLS:
         raise HTTPException(status_code=400, detail="Unsupported asset. Active assets: BTCUSDT, DOGEUSDT, ZECUSDT, PEPEUSDT")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
-    return await _run_learning_cycle(normalized, timeframe, limit)
+    return await _run_learning_cycle(normalized, timeframe, limit, mode)
 
 
 @app.get("/v1/analysis/signal")
 async def actionable_signal(
     symbol: str = Query("BTCUSDT", min_length=5, max_length=20),
     timeframe: str = Query("15m"),
+    provider: str = Query("auto"), providers: str | None = Query(None),
 ):
-    """Rule-based technical setup with explicit ATR risk levels; not an ML probability."""
-    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, 500)
+    """Provider-bound validated ML decision with technical confirmation and ATR risk levels."""
+    mode = _normalize_provider_mode(provider, providers)
+    symbol, candles, provider, primary_error = await _get_market_data(symbol, timeframe, 500, mode)
     ind = calculate_indicators(candles)
     if ind.get("status") != "ready" or ind.get("atr_14") is None:
         return {"symbol": symbol, "decision": "WAIT", "reason": "insufficient_indicator_history",
-                "provider": provider, "indicators": ind}
+                "provider": provider, "as_of": candles[-1]["timestamp"],
+                "candles": candles, "indicators": ind}
     price = float(candles[-1]["close"])
     atr = float(ind["atr_14"])
     ema = ind["ema"]
@@ -632,8 +814,11 @@ async def actionable_signal(
         score += 1; reasons.append("شکست سقف ۲۰ کندلی")
     elif ind["donchian_20"]["breakout_down"]:
         score -= 1; reasons.append("شکست کف ۲۰ کندلی")
-    artifact = _latest_model_artifact(symbol, timeframe)
-    ai_prediction = predict_from_artifact(candles, str(artifact)) if artifact else {
+    artifact = _latest_model_artifact(symbol, timeframe, provider)
+    ai_prediction = predict_from_artifact(
+        candles, str(artifact), expected_provider=provider,
+        expected_symbol=symbol, expected_timeframe=timeframe,
+    ) if artifact else {
         "status": "no_validated_model_artifact", "decision": "WAIT",
         "confidence": None, "confidence_percent": None, "confidence_tier": "NO_MODEL",
         "probabilities": None,
@@ -648,7 +833,7 @@ async def actionable_signal(
             record_signal_prediction, symbol, timeframe, int(candles[-1]["timestamp"]),
             str(ai_prediction.get("predicted_class", "neutral")),
             float(ai_prediction.get("confidence", 0.0)), price,
-            int(ai_prediction.get("horizon_candles", 3)),
+            int(ai_prediction.get("horizon_candles", 3)), provider=provider,
         )
     side = 1 if decision == "BUY" else (-1 if decision == "SELL" else 0)
     # Levels are ATR-based scenario levels, not guaranteed fills or predictions.
@@ -659,6 +844,7 @@ async def actionable_signal(
     return {
         "symbol": symbol, "timeframe": timeframe, "provider": provider,
         "fallback_used": provider == "nobitex", "as_of": candles[-1]["timestamp"],
+        "candles": candles,
         "price": price, "decision": decision,
         "decision_engine": "validated_ml_model_with_rule_confirmation",
         "ai_model": ai_prediction,
