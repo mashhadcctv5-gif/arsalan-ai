@@ -39,3 +39,5 @@ jobs:
 # Chart callback fix applied.
 
 # Retry after Kotlin chart lambda correction.
+
+# Rebuild with asset-state dashboard and BTC benchmark chart overlay.
