@@ -1,3 +1,4 @@
+import hashlib
 import threading
 import time
 
@@ -112,8 +113,15 @@ def _models():
     }
 
 
-def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
-    cache_key = (asset, timeframe)
+def analyze_with_ml(asset, timeframe, frame, force_refresh=False, provider="unknown"):
+    # Reuse an ML result only for the same provider and exact OHLCV input.
+    identity_columns = [column for column in ("open_time", "close_time", "open", "high", "low", "close", "volume") if column in frame.columns]
+    if not {"open", "high", "low", "close", "volume"}.issubset(identity_columns):
+        return {"status": "invalid_market_data", "signal": "WAIT", "reason": "Required OHLCV columns are missing."}
+    fingerprint = hashlib.sha256(
+        pd.util.hash_pandas_object(frame[identity_columns], index=False).values.tobytes()
+    ).hexdigest()
+    cache_key = (asset, timeframe, provider, fingerprint)
     now = time.time()
     with _cache_lock:
         cached = _cache.get(cache_key)
@@ -216,6 +224,8 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
                 "classes": {"-1": "SHORT", "0": "WAIT", "1": "LONG"},
             },
             "trained_at": int(now),
+            "provider": provider,
+            "data_fingerprint": fingerprint,
             "cache": "miss",
         }
         with _cache_lock:
