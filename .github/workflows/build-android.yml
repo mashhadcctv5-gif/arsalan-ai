@@ -41,3 +41,5 @@ jobs:
 # Retry after Kotlin chart lambda correction.
 
 # Rebuild with asset-state dashboard and BTC benchmark chart overlay.
+
+# Rebuild with corrected Nobitex API integration.
