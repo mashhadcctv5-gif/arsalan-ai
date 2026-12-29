@@ -136,27 +136,43 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
     if resolution is None:
         raise ValueError(f"Nobitex fallback does not support timeframe {timeframe}")
     now = int(datetime.now(timezone.utc).timestamp())
-    countback = min(limit * 7 + 7, 50_000) if timeframe == "1w" else limit
+    requested_countback = min(limit * 7 + 7, 5_000) if timeframe == "1w" else min(limit, 5_000)
+    page_size = min(500, requested_countback)
+    collected: dict[int, dict[str, Any]] = {}
     async with httpx.AsyncClient(timeout=12.0) as client:
-        response = await client.get(
-            NOBITEX_URL,
-            params={"symbol": symbol, "resolution": resolution, "to": now, "countback": countback},
-        )
-        response.raise_for_status()
-        payload = response.json()
-    if payload.get("s") != "ok":
-        raise ValueError(f"Nobitex returned status {payload.get('s', 'unknown')}")
-    keys = ("t", "o", "h", "l", "c", "v")
-    if any(k not in payload for k in keys):
-        raise ValueError("Nobitex response is missing OHLCV fields")
-    if len({len(payload[k]) for k in keys}) != 1:
-        raise ValueError("Nobitex OHLCV arrays have different lengths")
-    rows = [
-        {"timestamp": int(payload["t"][i]) * 1000, "open": payload["o"][i],
-         "high": payload["h"][i], "low": payload["l"][i],
-         "close": payload["c"][i], "volume": payload["v"][i]}
-        for i in range(len(payload["t"]))
-    ]
+        for page in range(1, max(2, math.ceil(requested_countback / page_size) + 1)):
+            response = await client.get(
+                NOBITEX_URL,
+                params={
+                    "symbol": symbol, "resolution": resolution, "to": now,
+                    "countback": page_size, "page": page,
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("s") != "ok":
+                if page == 1:
+                    raise ValueError(f"Nobitex returned status {payload.get('s', 'unknown')}")
+                break
+            keys = ("t", "o", "h", "l", "c", "v")
+            if any(k not in payload for k in keys):
+                raise ValueError("Nobitex response is missing OHLCV fields")
+            lengths = {len(payload[k]) for k in keys}
+            if len(lengths) != 1:
+                raise ValueError("Nobitex OHLCV arrays have different lengths")
+            page_rows = [
+                {"timestamp": int(payload["t"][i]) * 1000, "open": payload["o"][i],
+                 "high": payload["h"][i], "low": payload["l"][i],
+                 "close": payload["c"][i], "volume": payload["v"][i]}
+                for i in range(len(payload["t"]))
+            ]
+            if not page_rows:
+                break
+            for row in page_rows:
+                collected[int(row["timestamp"])] = row
+            if len(page_rows) < page_size:
+                break
+    rows = [collected[t] for t in sorted(collected)]
     if timeframe == "1w":
         weekly: dict[int, dict[str, Any]] = {}
         for row in rows:
@@ -519,7 +535,7 @@ async def historical_backtest(
     if slippage_bps is None:
         slippage_bps = 3.0 if symbol == "BTCUSDT" else 5.0
     primary_error = None
-    nobitex_countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
+    nobitex_countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 5_000)
     if mode == "binance":
         candles = await _binance_history(symbol, timeframe, days)
         provider = "binance"
@@ -581,7 +597,7 @@ async def _get_learning_data(
     """Fetch closed historical candles from the requested exchange, or primary/fallback in auto mode."""
     days = LEARNING_TRAINING_DAYS if days is None else max(7, min(int(days), 520))
     mode = _normalize_provider_mode(provider_mode)
-    countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 20_000)
+    countback = min(days * 86_400_000 // INTERVAL_MS[timeframe], 5_000)
 
     if mode == "binance":
         return symbol, await _binance_history(symbol, timeframe, days), "binance", None
