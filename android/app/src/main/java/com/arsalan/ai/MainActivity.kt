@@ -91,7 +91,7 @@ class MainActivity : Activity() {
         val grid = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         levels = label("ورود مرجع: —\nحد ضرر: —", 15f, Color.WHITE)
         grid.addView(levels, LinearLayout.LayoutParams(0, dp(100), 1f))
-        val targets = label("تارگت محلی ۱: —\nتارگت محلی ۲: —", 15f, mint)
+        targets = label("تارگت محلی ۱: —\nتارگت محلی ۲: —", 15f, mint)
         grid.addView(targets, LinearLayout.LayoutParams(0, dp(100), 1f))
         decision.addView(grid)
         decision.addView(label("تارگت‌ها بر اساس ATR محاسبه می‌شوند؛ تضمین سود نیستند.", 12f, muted))
@@ -145,7 +145,7 @@ class MainActivity : Activity() {
                 val tp1 = if (direction == "فروش") entry - 1.0 * a.atr else entry + a.atr
                 val tp2 = if (direction == "فروش") entry - 2.0 * a.atr else entry + 2.0 * a.atr
                 levels.text = "ورود مرجع\n${"%,.2f".format(entry)}\nحد ضرر\n${"%,.2f".format(stop)}"
-                (decisionTargets()).text = "تارگت محلی ۱\n${"%,.2f".format(tp1)}\nتارگت محلی ۲\n${"%,.2f".format(tp2)}"
+                targets.text = "تارگت محلی ۱\n${"%,.2f".format(tp1)}\nتارگت محلی ۲\n${"%,.2f".format(tp2)}"
                 details.text = "EMA20: ${"%.4f".format(a.ema20)} • EMA50: ${"%.4f".format(a.ema50)}\nRSI14: ${"%.1f".format(a.rsi)} • MACD: ${"%.5f".format(a.macd)} • ATR14: ${"%.4f".format(a.atr)}\nنمونه‌های تاریخی محلی: ${a.samples} • افق برچسب‌گذاری: ۳ کندل"
             }
         }
