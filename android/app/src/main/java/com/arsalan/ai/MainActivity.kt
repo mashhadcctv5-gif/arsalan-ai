@@ -59,12 +59,30 @@ class MainActivity : Activity() {
         }
         root.addView(row1); root.addView(row2)
         val selectors = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val timeframes = listOf("5m","15m","1h","4h","1d","1w")
         val tf = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("5m","15m","1h","4h","1d","1w"))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(12).toFloat(); setColor(Color.rgb(38,75,116)); setStroke(dp(1),Color.rgb(92,157,225))
+            }
+            setPadding(dp(12),0,dp(12),0)
+            val adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, timeframes) {
+                override fun getView(position:Int, convertView:View?, parent:android.view.ViewGroup?):View {
+                    return (super.getView(position,convertView,parent) as TextView).apply {
+                        setTextColor(Color.WHITE); textSize=16f; gravity=Gravity.CENTER; setPadding(dp(6),dp(8),dp(6),dp(8))
+                    }
+                }
+                override fun getDropDownView(position:Int, convertView:View?, parent:android.view.ViewGroup?):View {
+                    return (super.getDropDownView(position,convertView,parent) as TextView).apply {
+                        setTextColor(Color.WHITE); textSize=16f; setBackgroundColor(Color.rgb(24,43,67)); gravity=Gravity.CENTER; setPadding(dp(18),dp(12),dp(18),dp(12))
+                    }
+                }
+            }
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            this.adapter=adapter
             setSelection(1)
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { interval = listOf("5m","15m","1h","4h","1d","1w")[position]; if (::refresh.isInitialized) loadMarket() }
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { interval=timeframes[position]; if (::refresh.isInitialized) loadMarket() }
             }
         }
         selectors.addView(label("تایم‌فریم", 14f, muted), LinearLayout.LayoutParams(0, dp(48), 1f))
@@ -81,8 +99,16 @@ class MainActivity : Activity() {
         price = label("-- USDT", 25f, Color.WHITE, true)
         chartCard.addView(price)
         chartCard.addView(label("منبع داده و تعداد کندل‌های معتبر", 12f, muted))
+        val chartActions=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        val full=Button(this).apply {
+            text="⛶  تمام‌صفحه"; isAllCaps=false; textSize=13f; setTextColor(Color.WHITE)
+            backgroundTintList=android.content.res.ColorStateList.valueOf(Color.rgb(38,75,116))
+            setOnClickListener { showFullscreenChart() }
+        }
+        chartActions.addView(full)
+        chartCard.addView(chartActions)
         chart = CandleChartView(this).apply { setBackgroundColor(panel) }
-        chartCard.addView(chart, LinearLayout.LayoutParams(-1, dp(390)).apply { topMargin = dp(12) })
+        chartCard.addView(chart, LinearLayout.LayoutParams(-1, dp(420)).apply { topMargin = dp(12) })
         root.addView(chartCard)
         root.addView(space(12))
         val decision = card().apply { setBackgroundColor(Color.rgb(9, 55, 53)); setBackgroundResource(android.R.drawable.dialog_holo_light_frame) }
@@ -177,6 +203,24 @@ listOf("BTC","DOGE","PEPE","ZEC").forEach { asset ->
                 details.text = "EMA20: ${"%.4f".format(a.ema20)} • EMA50: ${"%.4f".format(a.ema50)}\nRSI14: ${"%.1f".format(a.rsi)} • MACD: ${"%.5f".format(a.macd)} • ATR14: ${"%.4f".format(a.atr)}\nADX14: ${"%.1f".format(a.adx)} • DI+: ${"%.1f".format(a.plusDi)} • DI-: ${"%.1f".format(a.minusDi)}\nDonchian20: ${"%,.2f".format(a.donchianLow)} – ${"%,.2f".format(a.donchianHigh)}\nنمونه‌های آموزشی محلی: ${a.samples} • مدل نیازمند آزمون walk-forward است."
             }
         }
+    }
+
+    private fun showFullscreenChart() {
+        val dialog=android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val frame=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(bg); setPadding(dp(10),dp(12),dp(10),dp(10)) }
+        val bar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        val title=label("نمودار ${if(::symbol.isInitialized) symbol else "BTCUSDT"} • ${if(::interval.isInitialized) interval else "15m"}",18f,Color.WHITE,true)
+        bar.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
+        val close=Button(this).apply { text="بستن"; isAllCaps=false; setOnClickListener { dialog.dismiss() } }
+        bar.addView(close)
+        frame.addView(bar)
+        val big=CandleChartView(this).apply { setBackgroundColor(panel) }
+        chart.copyStateTo(big)
+        frame.addView(big,LinearLayout.LayoutParams(-1,0,1f))
+        dialog.setContentView(frame)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.show()
+        dialog.window?.setLayout(-1,-1)
     }
 
     private fun card() = LinearLayout(this).apply {
