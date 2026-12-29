@@ -690,14 +690,22 @@ async def _run_learning_cycle(
 
 
 async def _learning_loop():
+    # Train provider-specific candidates in alternating cycles. This keeps both
+    # exchanges represented without doubling the workload of every cycle.
+    provider_modes = ("binance", "nobitex")
+    cycle_index = 0
     while True:
+        provider_mode = provider_modes[cycle_index % len(provider_modes)]
         _learning_runtime["state"] = "training"
+        _learning_runtime["provider_mode"] = provider_mode
         _learning_runtime["last_cycle_started"] = datetime.now(timezone.utc).isoformat()
         cycle_results = {}
         cycle_errors = {}
         for symbol in ACTIVE_SYMBOLS:
             try:
-                cycle_results[symbol] = await _run_learning_cycle(symbol, PRIMARY_TIMEFRAME)
+                cycle_results[symbol] = await _run_learning_cycle(
+                    symbol, PRIMARY_TIMEFRAME, provider_mode=provider_mode
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -706,6 +714,7 @@ async def _learning_loop():
         _learning_runtime["last_error"] = cycle_errors or None
         _learning_runtime["last_cycle_completed"] = datetime.now(timezone.utc).isoformat()
         _learning_runtime["state"] = "waiting_for_next_cycle" if not cycle_errors else "completed_with_errors"
+        cycle_index += 1
         await asyncio.sleep(LEARNING_INTERVAL_SECONDS)
 
 
