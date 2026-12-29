@@ -64,7 +64,8 @@ object LocalModel {
         val closes = c.map { it.close }
         val e20 = ema(closes, 20); val e50 = ema(closes, 50)
         val rsi = rsi(closes, 14); val macd = ema(closes, 12).last() - ema(closes, 26).last()
-        val atr = atr(c, 14)\n        val dmi = dmi(c, 14)\n        val donchian = c.takeLast(20)\n        val donchianHigh = donchian.maxOfOrNull { it.high } ?: 0.0\n        val donchianLow = donchian.minOfOrNull { it.low } ?: 0.0
+        val atr = atr(c, 14)
+        val dmi = dmi(c, 14)\n        val donchian = c.takeLast(20)\n        val donchianHigh = donchian.maxOfOrNull { it.high } ?: 0.0\n        val donchianLow = donchian.minOfOrNull { it.low } ?: 0.0
         val rows = ArrayList<Pair<DoubleArray, Double>>()
         for (i in 60 until c.size - 3) {
             val f = features(c, i)
