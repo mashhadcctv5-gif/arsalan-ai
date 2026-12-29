@@ -505,8 +505,7 @@ def analyze_market(asset, timeframe, include_ml=True, provider_mode="binance"):
 
         decision = combine_timeframe_signals(base_decision, timeframe_context)
 
-        # The dashboard signal list uses the fast technical/multi-timeframe path.
-        # Full ML validation remains available through the per-asset analysis endpoint.
+        # Dashboard cards and chart analysis must use the same technical + ML decision path.
         if include_ml:
             ml_frame, _, _ = get_market_candles(asset, timeframe, limit=1000, provider_mode=provider_mode)
             ml_result = analyze_with_ml(asset, timeframe, ml_frame, provider=selected_provider)
@@ -563,6 +562,17 @@ def analyze_market(asset, timeframe, include_ml=True, provider_mode="binance"):
             "provider_errors": provider_errors,
             "timestamp": int(time.time()),
             "market": {"price": indicators["price"], "currency": "USDT"},
+            "candles": [
+                {
+                    "time": int(float(row["open_time"]) / 1000),
+                    "open": float(row["open"]),
+                    "high": float(row["high"]),
+                    "low": float(row["low"]),
+                    "close": float(row["close"]),
+                    "volume": float(row["volume"]),
+                }
+                for _, row in base_frame.iterrows()
+            ],
             "indicators": {
                 "RSI": indicators["rsi"],
                 "EMA_9": indicators["ema_9"],
@@ -732,7 +742,7 @@ def historical_backtest(
     timeframe: str = Query(default="1h"),
     limit: int = Query(default=1000, ge=250, le=1000),
     horizon: int = Query(default=3, ge=1, le=20),
-    fee_bps: float = Query(default=10, ge=0, le=100),
+    fee_bps: float = Query(default=5, ge=0, le=100),
     slippage_bps: float = Query(default=5, ge=0, le=100),
     provider_mode: str = Query(default="binance", alias="providers"),
 ):
@@ -1186,16 +1196,17 @@ def signals(timeframe: str = Query(default="1h"), provider_mode: str = Query(def
 
     def analyze_one(asset):
         try:
-            result = analyze_market(asset, timeframe, include_ml=False, provider_mode=provider_mode)
-            live_market = get_market_data(asset, provider_mode)
+            result = analyze_market(asset, timeframe, include_ml=True, provider_mode=provider_mode)
             return {
                 "asset": asset,
                 "timeframe": timeframe,
                 "decision": result["decision"],
-                "price": live_market["price"],
-                "provider": live_market["provider"],
-                "risk_management": result["risk_management"],
+                "price": result["market"]["price"],
                 "provider": result["provider"],
+                "provider_errors": result["provider_errors"],
+                "risk_management": result["risk_management"],
+                "ml_analysis": result["ml_analysis"],
+                "candles": result["candles"],
                 "status": "available",
             }
         except HTTPException as error:
