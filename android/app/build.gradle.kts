@@ -6,10 +6,10 @@ android {
     namespace = "com.arsalan.ai"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.arsalan.ai"
+        applicationId = "com.arsalan.plus3"
         minSdk = 23
         targetSdk = 35
-        versionCode = 5
+        versionCode = 31
         versionName = "3.0.0"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
