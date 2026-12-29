@@ -112,6 +112,51 @@ def _models():
     }
 
 
+
+def _net_oos_backtest(frame, validation_indices, ensemble_predictions):
+    """Evaluate purged holdout predictions as non-overlapping trades after costs."""
+    fee_per_side_pct = 0.05
+    slippage_round_trip_pct = 0.05
+    data = frame.reset_index(drop=True)
+    close = pd.to_numeric(data["close"], errors="coerce").to_numpy(dtype=float)
+    trades = []
+    last_exit_index = -1
+    for raw_index, prediction in zip(validation_indices, ensemble_predictions):
+        index = int(raw_index)
+        exit_index = index + FORWARD_HORIZON
+        direction = int(prediction)
+        if direction == 0 or index < last_exit_index:
+            continue
+        if index < 0 or exit_index >= len(close):
+            continue
+        entry_price = close[index]
+        exit_price = close[exit_index]
+        if not np.isfinite(entry_price) or not np.isfinite(exit_price) or entry_price <= 0:
+            continue
+        gross_pct = ((exit_price / entry_price) - 1.0) * 100.0 * direction
+        net_pct = gross_pct - (2.0 * fee_per_side_pct) - slippage_round_trip_pct
+        if not np.isfinite(net_pct):
+            continue
+        trades.append(net_pct)
+        last_exit_index = exit_index
+    count = len(trades)
+    win_rate = float(sum(value > 0 for value in trades) / count) if count else 0.0
+    net_return = float((np.prod([1.0 + value / 100.0 for value in trades]) - 1.0) * 100.0) if count else 0.0
+    gross_return = float((np.prod([1.0 + (value + 2.0 * fee_per_side_pct + slippage_round_trip_pct) / 100.0 for value in trades]) - 1.0) * 100.0) if count else 0.0
+    passed = count >= 30 and win_rate >= 0.51 and net_return > 0.0
+    return {
+        "status": "passed" if passed else "failed",
+        "method": "purged_chronological_holdout_non_overlapping_fixed_horizon",
+        "non_overlapping_trades": count,
+        "net_win_rate": round(win_rate, 4),
+        "net_return_pct": round(net_return, 4),
+        "gross_return_pct": round(gross_return, 4),
+        "fee_per_side_pct": fee_per_side_pct,
+        "slippage_round_trip_pct": slippage_round_trip_pct,
+        "round_trip_cost_pct": round(2.0 * fee_per_side_pct + slippage_round_trip_pct, 4),
+        "forward_horizon_candles": FORWARD_HORIZON,
+    }
+
 def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
     cache_key = (asset, timeframe)
     now = time.time()
@@ -159,6 +204,7 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
 
         fitted = {}
         metrics = {}
+        validation_predictions = {}
         latest_row = latest_features[FEATURE_COLUMNS].dropna().tail(1)
         if latest_row.empty:
             return {"status": "invalid_latest_features", "signal": "WAIT"}
@@ -166,6 +212,7 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
         for name, model in _models().items():
             model.fit(x_train, y_train)
             valid_prediction = model.predict(x_valid)
+            validation_predictions[name] = valid_prediction
             directional_predictions = valid_prediction != 0
             directional_count = int(directional_predictions.sum())
             directional_precision = (
@@ -181,6 +228,13 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
             }
             model.fit(x, y)
             fitted[name] = int(model.predict(latest_row[FEATURE_COLUMNS])[0])
+
+        prediction_matrix = np.vstack([validation_predictions[name] for name in validation_predictions])
+        ensemble_validation = []
+        for row in prediction_matrix.T:
+            vote = int(np.sum(row))
+            ensemble_validation.append(1 if vote > 0 else -1 if vote < 0 else 0)
+        net_backtest = _net_oos_backtest(frame, x_valid.index.to_numpy(), ensemble_validation)
 
         votes = list(fitted.values())
         vote_sum = sum(votes)
@@ -209,6 +263,7 @@ def analyze_with_ml(asset, timeframe, frame, force_refresh=False):
                 "validation_samples": len(x_valid),
                 "purged_samples": purge_gap,
                 "metrics": metrics,
+                "backtest": net_backtest,
             },
             "target_definition": {
                 "horizon_candles": FORWARD_HORIZON,
