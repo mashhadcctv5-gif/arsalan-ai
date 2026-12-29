@@ -1,3 +1,4 @@
+// ARSALAN PLUS 3 — offline-first local analysis; Railway AI is an optional higher-priority source.
 package com.arsalan.ai
 import android.app.Activity
 import android.graphics.Color
