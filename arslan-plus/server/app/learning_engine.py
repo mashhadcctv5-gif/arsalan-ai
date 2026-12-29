@@ -37,23 +37,54 @@ def _connect() -> sqlite3.Connection:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_training_runs_created ON training_runs(created_at)")
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(signal_predictions)").fetchall()}
+    if existing and "provider" not in existing:
+        # Preserve historical rows but mark their source unknown. They must not
+        # be settled against either exchange's candles after this migration.
+        if "trade_return_net" not in existing:
+            conn.execute("ALTER TABLE signal_predictions ADD COLUMN trade_return_net REAL")
+        if "trade_win" not in existing:
+            conn.execute("ALTER TABLE signal_predictions ADD COLUMN trade_win INTEGER")
+        conn.execute("ALTER TABLE signal_predictions RENAME TO signal_predictions_legacy")
+        existing = set()
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS signal_predictions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            symbol TEXT NOT NULL, timeframe TEXT NOT NULL, candle_timestamp INTEGER NOT NULL,
-            predicted_class TEXT NOT NULL, confidence REAL, reference_price REAL NOT NULL,
-            horizon_candles INTEGER NOT NULL DEFAULT 3, settled INTEGER NOT NULL DEFAULT 0,
-            settled_at TEXT, realized_return REAL, actual_class TEXT, correct INTEGER, trade_return_net REAL, trade_win INTEGER,
-            UNIQUE(symbol, timeframe, candle_timestamp)
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            provider TEXT NOT NULL DEFAULT 'unknown',
+            candle_timestamp INTEGER NOT NULL,
+            predicted_class TEXT NOT NULL,
+            confidence REAL,
+            reference_price REAL NOT NULL,
+            horizon_candles INTEGER NOT NULL DEFAULT 3,
+            settled INTEGER NOT NULL DEFAULT 0,
+            settled_at TEXT,
+            realized_return REAL,
+            actual_class TEXT,
+            correct INTEGER,
+            trade_return_net REAL,
+            trade_win INTEGER,
+            UNIQUE(symbol, timeframe, provider, candle_timestamp)
         )
     """)
-    # Migrate persistent databases created before trade-level outcome tracking.
-    existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(signal_predictions)").fetchall()}
-    if "trade_return_net" not in existing_columns:
-        conn.execute("ALTER TABLE signal_predictions ADD COLUMN trade_return_net REAL")
-    if "trade_win" not in existing_columns:
-        conn.execute("ALTER TABLE signal_predictions ADD COLUMN trade_win INTEGER")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_signal_predictions_pending ON signal_predictions(settled, symbol, candle_timestamp)")
+    legacy_exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='signal_predictions_legacy'"
+    ).fetchone()
+    if legacy_exists:
+        conn.execute("""
+            INSERT OR IGNORE INTO signal_predictions
+            (id,symbol,timeframe,provider,candle_timestamp,predicted_class,confidence,
+             reference_price,horizon_candles,settled,settled_at,realized_return,
+             actual_class,correct,trade_return_net,trade_win)
+            SELECT id,symbol,timeframe,'unknown',candle_timestamp,predicted_class,confidence,
+                   reference_price,horizon_candles,settled,settled_at,realized_return,
+                   actual_class,correct,trade_return_net,trade_win
+            FROM signal_predictions_legacy
+        """)
+        conn.execute("DROP TABLE signal_predictions_legacy")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_signal_predictions_pending ON signal_predictions(provider, settled, symbol, candle_timestamp)")
     conn.commit()
     return conn
 
@@ -147,7 +178,8 @@ def learning_status(limit: int = 20) -> dict[str, Any]:
 
 def record_signal_prediction(symbol: str, timeframe: str, candle_timestamp: int,
                              predicted_class: str, confidence: float | None,
-                             reference_price: float, horizon_candles: int = 3) -> None:
+                             reference_price: float, horizon_candles: int = 3,
+                             provider: str = "unknown") -> None:
     if predicted_class not in ("up", "down", "neutral") or reference_price <= 0:
         return
     with _DB_LOCK:
@@ -167,7 +199,8 @@ def record_signal_prediction(symbol: str, timeframe: str, candle_timestamp: int,
 
 def settle_signal_predictions(symbol: str, timeframe: str,
                               candles: list[dict[str, Any]],
-                              neutral_threshold: float = 0.002) -> dict[str, int]:
+                              neutral_threshold: float = 0.002,
+                              provider: str = "unknown") -> dict[str, int]:
     by_time = {int(c["timestamp"]): float(c["close"]) for c in candles}
     if not by_time:
         return {"settled": 0, "pending": 0}
@@ -179,8 +212,8 @@ def settle_signal_predictions(symbol: str, timeframe: str,
         try:
             rows = conn.execute(
                 """SELECT id,candle_timestamp,predicted_class,reference_price,horizon_candles
-                   FROM signal_predictions WHERE symbol=? AND timeframe=? AND settled=0""",
-                (symbol, timeframe),
+                   FROM signal_predictions WHERE symbol=? AND timeframe=? AND provider=? AND settled=0""",
+                (symbol, timeframe, str(provider).lower()),
             ).fetchall()
             for row_id, ts, predicted, reference, horizon in rows:
                 target_ts = int(ts) + int(horizon) * interval
@@ -209,8 +242,8 @@ def settle_signal_predictions(symbol: str, timeframe: str,
                 )
                 settled += 1
             pending = conn.execute(
-                "SELECT COUNT(*) FROM signal_predictions WHERE symbol=? AND timeframe=? AND settled=0",
-                (symbol, timeframe),
+                "SELECT COUNT(*) FROM signal_predictions WHERE symbol=? AND timeframe=? AND provider=? AND settled=0",
+                (symbol, timeframe, str(provider).lower()),
             ).fetchone()[0]
             conn.commit()
         finally:
@@ -229,6 +262,12 @@ def signal_learning_summary() -> dict[str, Any]:
                 """SELECT COUNT(trade_win),COALESCE(SUM(CASE WHEN trade_win=1 THEN 1 ELSE 0 END),0),
                    AVG(trade_return_net) FROM signal_predictions WHERE settled=1 AND trade_win IS NOT NULL"""
             ).fetchone()
+            provider_rows = conn.execute(
+                """SELECT provider,COUNT(*),COALESCE(SUM(settled),0),
+                   COUNT(trade_win),COALESCE(SUM(CASE WHEN trade_win=1 THEN 1 ELSE 0 END),0),
+                   AVG(trade_return_net)
+                   FROM signal_predictions GROUP BY provider ORDER BY provider"""
+            ).fetchall()
             rows = conn.execute(
                 """SELECT symbol,COUNT(*),COALESCE(SUM(settled),0),
                    COALESCE(SUM(CASE WHEN correct=1 THEN 1 ELSE 0 END),0),
@@ -246,6 +285,13 @@ def signal_learning_summary() -> dict[str, Any]:
         "paper_trade_wins": int(trade_wins),
         "paper_trade_win_rate": (float(trade_wins)/int(trade_total)) if trade_total else None,
         "average_net_trade_return": float(avg_net_return) if avg_net_return is not None else None,
+        "by_provider": [
+            {"provider": provider, "tracked_predictions": int(n), "settled_predictions": int(done),
+             "paper_trade_signals": int(trades), "paper_trade_wins": int(wins),
+             "paper_trade_win_rate": (float(wins)/int(trades)) if trades else None,
+             "average_net_trade_return": float(avg) if avg is not None else None}
+            for provider,n,done,trades,wins,avg in provider_rows
+        ],
         "by_symbol": [
             {"symbol": s, "tracked": int(n), "settled": int(done),
              "correct": int(ok), "accuracy": (float(ok)/int(done)) if done else None,
