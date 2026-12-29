@@ -183,14 +183,12 @@ NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D"
 TIMEFRAME_SECONDS = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}
 
 
-def get_nobitex_klines(symbol, timeframe, limit=KLINE_LIMIT):
-    # Convert IRT-quoted OHLC to USDT using the live USDTIRT midpoint.
-    fx = get_nobitex_usdt_rate()
+def _fetch_nobitex_ohlc(symbol, timeframe, limit=KLINE_LIMIT):
     seconds = TIMEFRAME_SECONDS[timeframe]
-    daily = timeframe == "1w"
-    step = 86400 if daily else seconds
+    weekly = timeframe == "1w"
+    step = 86400 if weekly else seconds
     end = int(time.time())
-    start = end - step * min(limit * (7 if daily else 1) + 10, 5000)
+    start = end - step * min(limit * (7 if weekly else 1) + 10, 5000)
     response = nobitex_get(
         f"{NOBITEX_URL}/market/udf/history",
         params={"symbol": symbol, "resolution": NOBITEX_RESOLUTION[timeframe], "from": start, "to": end},
@@ -200,27 +198,59 @@ def get_nobitex_klines(symbol, timeframe, limit=KLINE_LIMIT):
     raw = response.json()
     if raw.get("s") != "ok" or not raw.get("t"):
         raise ValueError("Nobitex OHLC unavailable for " + symbol)
+
     frame = pd.DataFrame({
         "open_time": pd.to_numeric(raw["t"], errors="coerce") * 1000,
-        "open": pd.to_numeric(raw["o"], errors="coerce") / fx,
-        "high": pd.to_numeric(raw["h"], errors="coerce") / fx,
-        "low": pd.to_numeric(raw["l"], errors="coerce") / fx,
-        "close": pd.to_numeric(raw["c"], errors="coerce") / fx,
+        "open": pd.to_numeric(raw["o"], errors="coerce"),
+        "high": pd.to_numeric(raw["h"], errors="coerce"),
+        "low": pd.to_numeric(raw["l"], errors="coerce"),
+        "close": pd.to_numeric(raw["c"], errors="coerce"),
         "volume": pd.to_numeric(raw.get("v", [0] * len(raw["t"])), errors="coerce"),
     }).dropna()
-    if daily:
+
+    if weekly:
         frame["date"] = pd.to_datetime(frame["open_time"], unit="ms", utc=True)
         frame = frame.set_index("date").resample("W-MON", label="left", closed="left").agg({
             "open_time": "first", "open": "first", "high": "max", "low": "min",
             "close": "last", "volume": "sum",
         }).dropna().reset_index(drop=True)
+
     frame["close_time"] = frame["open_time"] + seconds * 1000 - 1
     frame = frame.loc[frame["close_time"] < int(time.time() * 1000)].tail(limit).reset_index(drop=True)
     if len(frame) < 50 or (frame[["open", "high", "low", "close"]] <= 0).any().any():
-        raise ValueError("Insufficient or invalid Nobitex closed candles")
+        raise ValueError("Insufficient or invalid Nobitex closed candles for " + symbol)
+    return frame
+
+
+def get_nobitex_klines(symbol, timeframe, limit=KLINE_LIMIT):
+    # Normalize each historical asset candle with the matching historical
+    # USDTIRT close. Using today's FX rate for every past candle distorts
+    # historical returns and can change the model's prediction materially.
+    asset_frame = _fetch_nobitex_ohlc(symbol, timeframe, limit)
+    fx_frame = _fetch_nobitex_ohlc("USDTIRT", timeframe, limit)
+    fx_frame = fx_frame[["open_time", "close"]].rename(columns={"close": "usdt_irt_close"})
+    frame = asset_frame.merge(fx_frame, on="open_time", how="inner", validate="one_to_one")
+
+    if len(frame) < 50:
+        raise ValueError("Insufficient overlapping Nobitex asset/USDTIRT candles")
+
+    fx = frame["usdt_irt_close"].astype(float)
+    if (fx <= 0).any() or not np.isfinite(fx).all():
+        raise ValueError("Invalid historical USDTIRT conversion candles")
+
+    # Use the same timestamp's FX close for all four OHLC values. This keeps
+    # each candle internally consistent without introducing today's FX rate
+    # into the entire historical series.
+    for column in ("open", "high", "low", "close"):
+        frame[column] = frame[column].astype(float) / fx
+
+    frame = frame.drop(columns=["usdt_irt_close"])
+    if (frame[["open", "high", "low", "close"]] <= 0).any().any():
+        raise ValueError("Invalid normalized Nobitex OHLC values")
+
     with state_lock:
         system_state["nobitex_available"] = True
-    return frame
+    return frame.tail(limit).reset_index(drop=True)
 
 
 def get_market_candles(asset, timeframe, limit=KLINE_LIMIT, provider_mode="binance"):
