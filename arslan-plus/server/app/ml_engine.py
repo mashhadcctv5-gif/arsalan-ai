@@ -1014,6 +1014,8 @@ def is_compatible_artifact(
             return False
         if metadata.get("schema_version") != 2 or metadata.get("feature_names") != list(FEATURE_NAMES):
             return False
+        if metadata.get("provider") not in ("binance", "nobitex") or not metadata.get("training_data_fingerprint"):
+            return False
         if expected_provider and metadata.get("provider") != str(expected_provider).lower():
             return False
         if expected_symbol and metadata.get("symbol") != str(expected_symbol).upper():
@@ -1040,6 +1042,8 @@ def predict_from_artifact(
     if not isinstance(metadata, dict) or metadata.get("schema_version") != 2:
         return {"status": "incompatible_artifact", "decision": "WAIT"}
     if metadata.get("feature_names") != list(FEATURE_NAMES):
+        return {"status": "incompatible_artifact", "decision": "WAIT"}
+    if metadata.get("provider") not in ("binance", "nobitex") or not metadata.get("training_data_fingerprint"):
         return {"status": "incompatible_artifact", "decision": "WAIT"}
     if expected_provider and metadata.get("provider") != str(expected_provider).lower():
         return {"status": "provider_mismatch", "decision": "WAIT",
