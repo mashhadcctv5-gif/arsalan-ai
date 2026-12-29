@@ -45,14 +45,20 @@ function refreshAll(){aiResult=null;localResult=null;$('lamp').className='lamp b
 window.onMarketData=function(raw){
  let j;try{j=JSON.parse(raw)}catch(e){j={error:'پاسخ داده بازار قابل خواندن نیست'}}
  if(j._requested_asset&&j._requested_asset!==asset||j._requested_timeframe&&j._requested_timeframe!==tf)return;
- if(j.error||!j.candles?.length){$('feed').textContent='داده بازار در دسترس نیست';$('provider').textContent=j.error||'منبع داده پاسخ نداد';$('lamp').className='lamp blue';$('engine').textContent='موتور محلی فعال است؛ منتظر داده معتبر بازار';return}
- candles=j.candles;draw();$('provider').textContent='منبع داده: '+j.provider+' • '+candles.length+' کندل بسته‌شده'+(j.fallback_used?' • تبدیل نرخ USDT/IRT':'');$('feed').textContent='بازار متصل';
+ if(j.error||!j.candles?.length){
+  try{const key='arslan3:'+asset+':'+tf,cached=JSON.parse(localStorage.getItem(key)||'null'),age=Date.now()-Number(cached?.fetched_at||0),maxAge={'5m':900000,'15m':2700000,'1h':10800000,'4h':43200000,'1d':259200000,'1w':1209600000}[tf]||3600000;
+   if(cached?.candles?.length&&Number.isFinite(age)&&age<=maxAge){j=cached;j.cached=true;j.cache_age_ms=age}
+   else throw Error('داده ذخیره‌شده نیز منقضی است')
+  }catch(e){$('feed').textContent='داده بازار در دسترس نیست';$('provider').textContent=j.error||'داده آفلاین معتبر موجود نیست';$('lamp').className='lamp blue';$('engine').textContent='موتور محلی فعال است؛ منتظر داده معتبر بازار';return}
+ }else{try{localStorage.setItem('arslan3:'+asset+':'+tf,JSON.stringify(j))}catch(e){}}
+ candles=j.candles;draw();$('provider').textContent='منبع داده: '+j.provider+' • '+candles.length+' کندل بسته‌شده'+(j.fallback_used?' • تبدیل نرخ USDT/IRT':'')+(j.cached?' • حافظه آفلاین':'');$('feed').textContent=j.cached?'تحلیل مستقل · داده ذخیره‌شده':'بازار متصل';
  try{localResult=analyze(candles);render(localResult,'LOCAL');$('aiState').textContent='موتور محلی فعال است؛ در صورت عبور مدل Railway از اعتبارسنجی، هوش مصنوعی اولویت می‌گیرد.'}
  catch(e){localResult={signal:'WAIT',price:Number(candles.at(-1).close),rsi:null,ema:null,atr:null,entry:null,stop:null,target:null};render(localResult,'LOCAL');$('engine').textContent=e.message}
 };
 window.onAIData=function(raw){
  let j;try{j=JSON.parse(raw)}catch(e){$('aiState').textContent='پاسخ Railway نامعتبر بود؛ موتور محلی ادامه می‌دهد.';return}
  if(j._requested_asset&&j._requested_asset!==asset||j._requested_timeframe&&j._requested_timeframe!==tf)return;
+ if(!localResult){$('aiState').textContent='داده محلی معتبر موجود نیست؛ خروجی AI بدون داده نمودار اعمال نشد.';return}
  const m=j.ml_analysis||{},bt=m.validation?.backtest||{},vote=Number(m.model_agreement),direction=String(m.signal||'').toUpperCase();
  const valid=m.status==='trained'&&Number.isFinite(vote)&&vote>=.67&&vote<=1&&['LONG','SHORT','WAIT'].includes(direction)&&
   bt.status==='passed'&&Number(bt.non_overlapping_trades)>=30&&Number(bt.net_win_rate)>=.51&&Number(bt.net_return_pct)>0&&
