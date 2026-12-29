@@ -26,9 +26,9 @@ class CandleChartView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val left = 18f; val right = width - 18f; val top = 18f; val bottom = height - 20f
+        val left = 16f; val right = width - 104f; val top = 18f; val bottom = height - 28f
         paint.color = Color.rgb(38, 53, 73); paint.strokeWidth = 1f; paint.pathEffect = null
-        for (i in 0..5) { val y = top + (bottom - top) * i / 5f; canvas.drawLine(left, y, right, y, paint) }
+        for (i in 0..5) { val y = top + (bottom - top) * i / 5f; canvas.drawLine(left, y, right, y, paint); paint.color=Color.rgb(151,169,191); paint.textSize=11f; canvas.drawText("--",right+8f,y+4f,paint); paint.color=Color.rgb(38,53,73) }
         if (data.size < 2) return
         val levelValues = listOfNotNull(entry, stop, target1, target2)
         val refValues = referenceData.map { it.close }
@@ -36,6 +36,7 @@ class CandleChartView(context: Context) : View(context) {
         val maxP = max(data.maxOf { it.high }, max(levelValues.maxOrNull() ?: data.maxOf { it.high }, refValues.maxOrNull() ?: data.maxOf { it.high }))
         val range = max(1e-12, maxP - minP)
         fun mapY(p: Double) = bottom - ((p - minP) / range).toFloat() * (bottom - top)
+        for(i in 0..5) { val v=maxP-(maxP-minP)*i/5.0; paint.color=Color.rgb(151,169,191); paint.textSize=11f; paint.pathEffect=null; canvas.drawText("%,.2f".format(v),right+7f,top+(bottom-top)*i/5f+4f,paint) }
         val slot = (right - left) / data.size
         data.forEachIndexed { i, c ->
             val x = left + slot * (i + 0.5f)
@@ -68,6 +69,6 @@ class CandleChartView(context: Context) : View(context) {
         paint.color = color; paint.strokeWidth = 1.8f; paint.pathEffect = DashPathEffect(floatArrayOf(3f, 6f), 0f)
         canvas.drawLine(left, yy, right, yy, paint)
         paint.pathEffect = null; paint.textSize = 10f; paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
-        canvas.drawText("$title  ${"%.2f".format(value)}", left + 4f, (yy - 5f).coerceAtLeast(12f), paint)
+        canvas.drawText("$title  ${"%.2f".format(value)}", right + 4f, (yy - 5f).coerceAtLeast(12f), paint)
     }
 }
