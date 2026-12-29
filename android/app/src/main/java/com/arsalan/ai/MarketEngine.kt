@@ -30,7 +30,7 @@ object MarketEngine {
             }
         } catch (_: Exception) { }
         try {
-            val pair = when (symbol) { "BTCUSDT" -> "BTCIRT"; "DOGEUSDT" -> "DOGEIRT"; "ETHUSDT" -> "ETHIRT"; "BNBUSDT" -> "BNBIRT"; else -> "BTCIRT" }
+            val pair = when (symbol) { "BTCUSDT" -> "BTCIRT"; "DOGEUSDT" -> "DOGEIRT"; "PEPEUSDT" -> "PEPEIRT"; "ZECUSDT" -> "ZECIRT"; else -> throw IllegalArgumentException("Nobitex pair unavailable for $symbol") }
             val resolution = when (interval) { "5m" -> "5"; "15m" -> "15"; "1h" -> "60"; "4h" -> "240"; else -> "D" }
             val now = System.currentTimeMillis() / 1000
             val url = URL("https://api.nobitex.ir/market/udf/history?symbol=$pair&resolution=$resolution&from=${now - 60L * 60L * 24L * 120L}&to=$now")
