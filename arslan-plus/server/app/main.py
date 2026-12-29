@@ -511,7 +511,9 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
     if symbol not in ACTIVE_SYMBOLS or timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported learning market or timeframe")
     symbol, candles, provider, primary_error = await _get_learning_data(symbol, timeframe)
-    outcomes = await asyncio.to_thread(settle_signal_predictions, symbol, timeframe, candles)
+    outcomes = await asyncio.to_thread(
+        settle_signal_predictions, symbol, timeframe, candles, provider=provider
+    )
     horizon = LEARNING_HORIZON_BY_SYMBOL.get(symbol, 3)
     artifact_path = f"/data/models/candidates/{symbol}_{timeframe}_{provider}_h{horizon}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.joblib"
     result = await asyncio.to_thread(
@@ -539,6 +541,7 @@ async def _run_learning_cycle(symbol: str = "BTCUSDT", timeframe: str = "15m", l
                 str(prediction.get("predicted_class", "neutral")),
                 float(prediction.get("confidence", 0.0)),
                 float(candles[-1]["close"]), int(prediction.get("horizon_candles", horizon)),
+                provider=provider,
             )
             saved["automatic_signal_scan"] = {
                 "status": "prediction_recorded",
@@ -678,7 +681,7 @@ async def actionable_signal(
             record_signal_prediction, symbol, timeframe, int(candles[-1]["timestamp"]),
             str(ai_prediction.get("predicted_class", "neutral")),
             float(ai_prediction.get("confidence", 0.0)), price,
-            int(ai_prediction.get("horizon_candles", 3)),
+            int(ai_prediction.get("horizon_candles", 3)), provider=provider,
         )
     side = 1 if decision == "BUY" else (-1 if decision == "SELL" else 0)
     # Levels are ATR-based scenario levels, not guaranteed fills or predictions.
