@@ -1,8 +1,8 @@
-name: Build ARSALAN Android APK
+name: Build ARSALAN PLUS 2 Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, arsalan-plus-2]
     paths:
       - "android/**"
       - ".github/workflows/build-android.yml"
@@ -32,7 +32,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ARSALAN-AI-Android-APK
+          name: ARSALAN-PLUS-2-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
