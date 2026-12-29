@@ -19,6 +19,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Restore Android Studio source archive
+        # Archive is stored as ordered base64 text chunks to keep this branch portable.
         shell: bash
         run: |
           cat ARSLAN_PLUS_3_ANDROID_SOURCE.part* | base64 --decode > /tmp/arslan-plus-3.tar.gz
