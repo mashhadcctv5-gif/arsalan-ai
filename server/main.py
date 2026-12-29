@@ -479,7 +479,7 @@ def analyze_market(asset, timeframe, include_ml=True, provider_mode="binance"):
         # Full ML validation remains available through the per-asset analysis endpoint.
         if include_ml:
             ml_frame, _, _ = get_market_candles(asset, timeframe, limit=1000, provider_mode=provider_mode)
-            ml_result = analyze_with_ml(asset, timeframe, ml_frame)
+            ml_result = analyze_with_ml(asset, timeframe, ml_frame, provider=selected_provider)
         else:
             ml_result = {"status": "deferred_for_dashboard", "signal": "WAIT"}
 
@@ -1122,21 +1122,28 @@ def analysis(asset: str, timeframe: str = Query(default="1h"), provider_mode: st
 
 
 @app.get("/v1/ml/{asset}")
-def ml_analysis(asset: str, timeframe: str = Query(default="1h"), refresh: bool = Query(default=False)):
+def ml_analysis(asset: str, timeframe: str = Query(default="1h"),
+                provider_mode: str = Query(default="binance", alias="providers"),
+                refresh: bool = Query(default=False)):
     asset = asset.upper()
     if asset not in ASSETS:
         raise HTTPException(status_code=404, detail="Unsupported asset")
     if timeframe not in TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Unsupported timeframe")
     try:
-        frame = get_binance_klines(ASSETS[asset]["binance"], timeframe, limit=1000)
+        frame, selected_provider, provider_errors = get_market_candles(
+            asset, timeframe, limit=1000, provider_mode=provider_mode
+        )
         return {
             "system": "ARSALAN AI",
             "version": VERSION,
             "asset": asset,
             "timeframe": timeframe,
-            "provider": "Binance",
-            "ml_analysis": analyze_with_ml(asset, timeframe, frame, force_refresh=refresh),
+            "provider": selected_provider,
+            "provider_errors": provider_errors,
+            "ml_analysis": analyze_with_ml(
+                asset, timeframe, frame, force_refresh=refresh, provider=selected_provider
+            ),
         }
     except Exception as error:
         logger.exception("ML analysis failed for %s %s", asset, timeframe)
