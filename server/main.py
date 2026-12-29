@@ -920,8 +920,9 @@ function drawChart(marker,risk){
  if(marker&&marker.show){const v=data[data.length-1],x=pad.l+(data.length-.5)*step,yy=marker.signal==='LONG'?y(v.low)-16:y(v.high)+16;ctx.fillStyle=marker.signal==='LONG'?'#36d399':'#fb7185';ctx.beginPath();ctx.arc(x,yy,7,0,Math.PI*2);ctx.fill();ctx.font='bold 12px Tahoma';ctx.fillText(marker.signal==='LONG'?'▲ LONG':'▼ SHORT',Math.max(8,x-65),marker.signal==='LONG'?yy-12:yy+22)}
  const last=data[data.length-1];ctx.fillStyle='#dbeafe';ctx.fillText('آخرین قیمت: '+fmt(last.close),pad.l, h-6);
 }
+let signalSnapshot=null;
 async function loadSignals(tf,requestId){
- const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf)+providerQuery());if(!r.ok)throw Error('سیگنال‌ها: HTTP '+r.status);const data=await r.json();if(requestId!==viewRequestId)return;const list=data.signals||[];
+ const r=await fetch('/v1/signals?timeframe='+encodeURIComponent(tf)+providerQuery());if(!r.ok)throw Error('سیگنال‌ها: HTTP '+r.status);const data=await r.json();if(requestId!==viewRequestId)return;signalSnapshot={timeframe:tf,providerMode,data};const list=data.signals||[];
  $('cards').innerHTML=list.map(x=>{
    const d=x.decision||{},risk=x.risk_management||{},targets=Array.isArray(risk.targets)?risk.targets:[];
    const sig=d.signal||'UNAVAILABLE',cl=['LONG','SHORT','WAIT'].includes(sig)?sig:'WAIT';
@@ -945,12 +946,26 @@ async function loadSignals(tf,requestId){
 async function loadChart(tf,requestId){
  const asset=$('asset').value;$('chartTitle').textContent='نمودار '+asset+' · '+tf;
  $('markerState').textContent='در حال ارزیابی سیگنال قوی';
- const requests=[fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'+providerQuery()),fetch('/v1/analysis/'+asset+'?timeframe='+tf+providerQuery())];
- if(asset!=='BTC')requests.push(fetch('/v1/klines/BTC?timeframe='+tf+'&limit=250'+providerQuery()));
- const responses=await Promise.all(requests);const [kr,ar,br]=responses;
- if(!kr.ok)throw Error('کندل‌ها: HTTP '+kr.status);if(!ar.ok)throw Error('تحلیل: HTTP '+ar.status);
- if(br&&!br.ok)throw Error('داده نمودار BTC: HTTP '+br.status);
- const kd=await kr.json(),a=await ar.json(),bd=br?await br.json():null;if(requestId!==viewRequestId)return;candleData=kd.candles||[];btcLineData=bd?.candles||[];
+ let kd=null,a=null,bd=null;
+ const cached=signalSnapshot&&signalSnapshot.timeframe===tf&&signalSnapshot.providerMode===providerMode
+   ?(signalSnapshot.data.signals||[]).find(x=>x.asset===asset):null;
+ if(cached&&Array.isArray(cached.candles)&&cached.candles.length){
+   kd={candles:cached.candles,provider:cached.provider,provider_errors:cached.provider_errors||[]};
+   a=cached;
+   if(asset!=='BTC'){
+     const br=await fetch('/v1/klines/BTC?timeframe='+tf+'&limit=250'+providerQuery());
+     if(!br.ok)throw Error('داده نمودار BTC: HTTP '+br.status);
+     bd=await br.json();
+   }
+ }else{
+   const requests=[fetch('/v1/klines/'+asset+'?timeframe='+tf+'&limit=250'+providerQuery()),fetch('/v1/analysis/'+asset+'?timeframe='+tf+providerQuery())];
+   if(asset!=='BTC')requests.push(fetch('/v1/klines/BTC?timeframe='+tf+'&limit=250'+providerQuery()));
+   const responses=await Promise.all(requests);const [kr,ar,br]=responses;
+   if(!kr.ok)throw Error('کندل‌ها: HTTP '+kr.status);if(!ar.ok)throw Error('تحلیل: HTTP '+ar.status);
+   if(br&&!br.ok)throw Error('داده نمودار BTC: HTTP '+br.status);
+   kd=await kr.json();a=await ar.json();bd=br?await br.json():null;
+ }
+ if(requestId!==viewRequestId)return;candleData=kd.candles||[];btcLineData=bd?.candles||[];
  const d=a.decision||{},ml=a.ml_analysis||{},risk=a.risk_management||{};
  const strong=risk.status==='confirmed'&&['LONG','SHORT'].includes(d.signal);
  const marker={show:strong,signal:d.signal};
@@ -962,8 +977,7 @@ async function loadChart(tf,requestId){
 }
 function selectAsset(a){$('asset').value=a;refreshChart()}
 async function refreshChart(){const requestId=++viewRequestId;const tf=$('tf').value;try{await loadChart(tf,requestId)}catch(e){if(requestId!==viewRequestId)return;$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}
-let timeframeRefreshTimer=null;\nfunction scheduleTimeframeRefresh(){if(timeframeRefreshTimer)clearTimeout(timeframeRefreshTimer);const seconds={'5m':300,'15m':900,'1h':900,'4h':900,'1d':900,'1w':900}[$('tf').value]||900;$('updated').textContent='به‌روزرسانی بعدی تحلیل و تارگت‌ها: '+Math.ceil(seconds/60)+' دقیقه دیگر';timeframeRefreshTimer=setTimeout(async()=>{await refreshAll();},seconds*1000);}\nasync function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';await Promise.all([loadSignals(tf,requestId).catch(e=>{if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}),loadChart(tf,requestId).catch(e=>{if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}})]);scheduleTimeframeRefresh();}
-let livePricePollBusy=false;
+let timeframeRefreshTimer=null;\nfunction scheduleTimeframeRefresh(){if(timeframeRefreshTimer)clearTimeout(timeframeRefreshTimer);const seconds={'5m':300,'15m':900,'1h':900,'4h':900,'1d':900,'1w':900}[$('tf').value]||900;$('updated').textContent='به‌روزرسانی بعدی تحلیل و تارگت‌ها: '+Math.ceil(seconds/60)+' دقیقه دیگر';timeframeRefreshTimer=setTimeout(async()=>{await refreshAll();},seconds*1000);}\nasync function refreshAll(){const requestId=++viewRequestId;const tf=$('tf').value;$('chartTitle').textContent='نمودار '+$('asset').value+' · '+tf;$('chartSub').textContent='در حال دریافت کندل‌های '+tf+' ...';$('markerState').textContent='در حال به‌روزرسانی';try{await loadSignals(tf,requestId)}catch(e){if(requestId===viewRequestId)$('cards').innerHTML='<div class="card empty">'+e.message+'</div>'}if(requestId!==viewRequestId)return;try{await loadChart(tf,requestId)}catch(e){if(requestId===viewRequestId){$('markerState').textContent='خطا در نمودار';$('chartNote').textContent=e.message;drawChart(null)}}scheduleTimeframeRefresh();}\nlet livePricePollBusy=false;
 let livePriceLastSuccess=0;
 function updateLiveChart(q){
  if($('asset').value!==q.asset||!candleData.length)return;
