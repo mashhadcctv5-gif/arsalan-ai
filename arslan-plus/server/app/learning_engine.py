@@ -201,11 +201,12 @@ def settle_signal_predictions(symbol: str, timeframe: str,
                               candles: list[dict[str, Any]],
                               neutral_threshold: float = 0.002,
                               provider: str = "unknown") -> dict[str, int]:
-    by_time = {int(c["timestamp"]): float(c["close"]) for c in candles}
+    by_time = {int(c["timestamp"]): c for c in candles}
     if not by_time:
         return {"settled": 0, "pending": 0}
-    interval = (int(candles[1]["timestamp"]) - int(candles[0]["timestamp"])) if len(candles) > 1 else 900_000
-    latest_ts = max(by_time)
+    ordered_times = sorted(by_time)
+    interval = (ordered_times[1] - ordered_times[0]) if len(ordered_times) > 1 else 900_000
+    latest_ts = ordered_times[-1]
     settled = 0
     with _DB_LOCK:
         conn = _connect()
@@ -216,13 +217,21 @@ def settle_signal_predictions(symbol: str, timeframe: str,
                 (symbol, timeframe, str(provider).lower()),
             ).fetchall()
             for row_id, ts, predicted, reference, horizon in rows:
+                entry_ts = int(ts) + interval
                 target_ts = int(ts) + int(horizon) * interval
                 if latest_ts < target_ts:
                     continue
-                future_ts = min((t for t in by_time if t >= target_ts), default=None)
-                if future_ts is None:
+                entry_ts = min((t for t in ordered_times if t >= entry_ts), default=None)
+                future_ts = min((t for t in ordered_times if t >= target_ts), default=None)
+                if entry_ts is None or future_ts is None:
                     continue
-                realized = by_time[future_ts] / float(reference) - 1.0
+                # Match the walk-forward execution assumption: signal at close,
+                # enter at the next candle open, and exit at horizon close.
+                entry_price = float(by_time[entry_ts]["open"])
+                exit_price = float(by_time[future_ts]["close"])
+                if entry_price <= 0 or exit_price <= 0:
+                    continue
+                realized = exit_price / entry_price - 1.0
                 actual = "up" if realized > neutral_threshold else ("down" if realized < -neutral_threshold else "neutral")
                 # Directional paper-trade result after estimated round-trip costs.
                 if predicted in ("up", "down"):
