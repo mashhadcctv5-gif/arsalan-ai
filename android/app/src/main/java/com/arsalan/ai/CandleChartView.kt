@@ -40,13 +40,13 @@ class CandleChartView(context: Context) : View(context) {
             paint.color = if (up) Color.rgb(38, 205, 157) else Color.rgb(245, 91, 123)
             paint.strokeWidth = 1.5f; paint.pathEffect = null
             canvas.drawLine(x, mapY(c.high), x, mapY(c.low), paint)
-            val bodyTop = min(mapY(c.open), mapY(c.close)); val bodyBottom = max(y(c.open), y(c.close))
+            val bodyTop = min(mapY(c.open), mapY(c.close)); val bodyBottom = max(mapY(c.open), mapY(c.close))
             canvas.drawRect(x - max(1.3f, slot * .29f), bodyTop, x + max(1.3f, slot * .29f), max(bodyTop + 1.5f, bodyBottom), paint)
         }
         drawLevel(canvas, left, right, mapY, entry, Color.rgb(100, 177, 255), "ورود")
-        drawLevel(canvas, left, right, y, stop, Color.rgb(245, 91, 123), "حد ضرر")
-        drawLevel(canvas, left, right, y, target1, Color.rgb(47, 218, 174), "هدف ۱")
-        drawLevel(canvas, left, right, y, target2, Color.rgb(47, 218, 174), "هدف ۲")
+        drawLevel(canvas, left, right, mapY, stop, Color.rgb(245, 91, 123), "حد ضرر")
+        drawLevel(canvas, left, right, mapY, target1, Color.rgb(47, 218, 174), "هدف ۱")
+        drawLevel(canvas, left, right, mapY, target2, Color.rgb(47, 218, 174), "هدف ۲")
     }
 
     private fun drawLevel(canvas: Canvas, left: Float, right: Float, yFn: (Double) -> Float, value: Double?, color: Int, title: String) {
