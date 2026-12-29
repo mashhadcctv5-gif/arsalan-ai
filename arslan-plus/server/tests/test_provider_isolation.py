@@ -129,7 +129,7 @@ class ProviderIsolationTests(unittest.TestCase):
                 migrated.close()
 
     def test_closed_candle_filter_and_weekly_boundary(self):
-        now = datetime(2026, 12, 29, 12, 37, tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
         now_ms = int(now.timestamp() * 1000)
         current_open = main._current_candle_open_ms("15m", now_ms)
         rows = [
