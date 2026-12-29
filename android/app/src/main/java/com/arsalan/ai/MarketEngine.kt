@@ -61,7 +61,7 @@ object LocalModel {
         val e20=ema(close,20); val e50=ema(close,50)
         val r=rsi(close,14); val m=ema(close,12).last()-ema(close,26).last()
         val a=atr(c,14); val d=dmi(c,14); val dc=c.takeLast(20)
-        val hi=dc.maxOf { it.high }; val lo=dc.minOf { it.low }
+        val donchianHigh=dc.maxOf { it.high }; val donchianLow=dc.minOf { it.low }
         val rows=ArrayList<Pair<DoubleArray,Double>>()
         for(i in 60 until c.size-3) rows.add(features(c,i) to if(c[i+3].close>c[i].close*1.001) 1.0 else 0.0)
         val w=DoubleArray(5)
@@ -73,7 +73,7 @@ object LocalModel {
         }
         val prob=if(rows.size>=30) sigmoid(dot(w,features(c,c.size-1))) else 0.5
         val sig=when { rows.size<30 -> "WAIT"; prob>=0.58 -> "LONG"; prob<=0.42 -> "SHORT"; else -> "WAIT" }
-        return Analysis(sig,prob,r,e20.last(),e50.last(),m,a,d[0],d[1],d[2],hi,lo,rows.size)
+        return Analysis(sig,prob,r,e20.last(),e50.last(),m,a,d[0],d[1],d[2],donchianHigh,donchianLow,rows.size)
     }
     private fun features(c:List<Candle>,i:Int):DoubleArray {
         val cl=c.take(i+1).map { it.close }; val e8=ema(cl,8).last(); val e21=ema(cl,21).last(); val e50=ema(cl,50).last()
