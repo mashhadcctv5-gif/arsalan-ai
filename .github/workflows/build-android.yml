@@ -1,7 +1,7 @@
 name: Build ARSALAN Android APK
 on:
   push:
-    branches: [main, arslan-plus-3-local-first]
+    branches: [main, arslan-plus-3-local-first, arsalan-plus-3-local-first-20261229]
     paths:
       - "android/**"
       - ".github/workflows/build-android.yml"
