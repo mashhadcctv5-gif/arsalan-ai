@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private lateinit var symbol: String
     private lateinit var interval: String
     private var candles: List<Candle> = emptyList()
+    private var selectedSource = "Binance"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,6 +89,23 @@ class MainActivity : Activity() {
         selectors.addView(label("تایم‌فریم", 14f, muted), LinearLayout.LayoutParams(0, dp(48), 1f))
         selectors.addView(tf, LinearLayout.LayoutParams(0, dp(48), 1f))
         root.addView(selectors)
+        val sourceRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        sourceRow.addView(label("منبع داده",14f,muted),LinearLayout.LayoutParams(0,dp(48),1f))
+        val sourceSpinner=Spinner(this).apply {
+            background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(12).toFloat(); setColor(Color.rgb(38,75,116)); setStroke(dp(1),Color.rgb(92,157,225)) }
+            val sources=listOf("Binance","Nobitex")
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,sources).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(0)
+            onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent:android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:View?,position:Int,id:Long) {
+                    val chosen=sources[position]
+                    if(chosen!=selectedSource) { selectedSource=chosen; if(::refresh.isInitialized) loadMarket() }
+                }
+            }
+        }
+        sourceRow.addView(sourceSpinner,LinearLayout.LayoutParams(0,dp(48),1f))
+        root.addView(sourceRow)
         refresh = Button(this).apply { text = "به‌روزرسانی داده و تحلیل"; isAllCaps = false; setOnClickListener { loadMarket() } }
         root.addView(refresh)
         status = label("در انتظار دریافت داده…", 12f, muted)
@@ -156,11 +174,11 @@ class MainActivity : Activity() {
         val t = if (::interval.isInitialized) interval else "15m"
         symbol = s; interval = t
         worker.execute {
-            val result = MarketEngine.load(this, s, t)
-            val reference = if(s=="BTCUSDT") result else MarketEngine.load(this,"BTCUSDT",t)
+            val result = MarketEngine.load(this, s, t, selectedSource)
+            val reference = if(s=="BTCUSDT") result else MarketEngine.load(this,"BTCUSDT",t,selectedSource)
             val a = if (result.candles.isNotEmpty()) LocalModel.analyze(result.candles) else null
             val assetAnalyses = listOf("BTC","DOGE","PEPE","ZEC").associateWith { asset ->
-                val r = when(asset) { "BTC" -> reference; else -> if(asset+"USDT"==s) result else MarketEngine.load(this,asset+"USDT",t) }
+                val r = when(asset) { "BTC" -> reference; else -> if(asset+"USDT"==s) result else MarketEngine.load(this,asset+"USDT",t,selectedSource) }
                 if(r.candles.isNotEmpty()) LocalModel.analyze(r.candles) else null
             }
             runOnUiThread {
@@ -168,7 +186,7 @@ class MainActivity : Activity() {
                 candles = result.candles
                 if (a == null || candles.isEmpty()) { status.text = "داده ناموجود: ${result.source}"; return@runOnUiThread }
                 val last = candles.last()
-                status.text = "منبع: ${result.source} • ${candles.size} کندل • ${s} / ${t}"
+                status.text = "● ${result.source}  |  منبع انتخابی: ${selectedSource}  |  ${candles.size} کندل • ${s} / ${t}"
                 price.text = "${"%,.2f".format(last.close)} USDT"
                 chartTitle.text = "نمودار ${s.removeSuffix("USDT")} • ${t}"
                 chart.setCandles(candles)
