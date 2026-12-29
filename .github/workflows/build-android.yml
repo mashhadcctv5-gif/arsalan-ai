@@ -33,3 +33,5 @@ jobs:
           path: dist/Arsalan-Plus-2.apk
           if-no-files-found: error
           retention-days: 30
+
+# Native APK build workflow maintained for ARSALAN PLUS 2.
