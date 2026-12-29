@@ -133,6 +133,10 @@ class MainActivity : Activity() {
             val result = MarketEngine.load(this, s, t)
             val reference = if(s=="BTCUSDT") result else MarketEngine.load(this,"BTCUSDT",t)
             val a = if (result.candles.isNotEmpty()) LocalModel.analyze(result.candles) else null
+            val assetAnalyses = listOf("BTC","DOGE","PEPE","ZEC").associateWith { asset ->
+                val r = when(asset) { "BTC" -> reference; else -> if(asset+"USDT"==s) result else MarketEngine.load(this,asset+"USDT",t) }
+                if(r.candles.isNotEmpty()) LocalModel.analyze(r.candles) else null
+            }
             runOnUiThread {
                 refresh.isEnabled = true
                 candles = result.candles
@@ -150,14 +154,16 @@ val strength = (50 + kotlin.math.abs(bullish - bearish) * 8 + a.adx.coerceAtMost
 signal.text = when(direction) { "خرید" -> "▲  خرید"; "فروش" -> "▼  فروش"; else -> "—  بدون سیگنال" }
 signal.setTextColor(when(direction) { "خرید" -> mint; "فروش" -> Color.rgb(255,91,125); else -> muted })
 listOf("BTC","DOGE","PEPE","ZEC").forEach { asset ->
-    val b=assetButtons[asset]; val st=assetStates[asset]
-    if(asset==s.removeSuffix("USDT")) {
-        val col=when(direction) { "خرید" -> Color.rgb(16,105,82); "فروش" -> Color.rgb(112,43,62); else -> Color.rgb(38,61,86) }
-        b?.backgroundTintList=android.content.res.ColorStateList.valueOf(col)
-        st?.text=when(direction) { "خرید" -> "لانگ • ${strength}%"; "فروش" -> "شورت • ${strength}%"; else -> "بدون سیگنال" }
-        st?.setTextColor(when(direction) { "خرید" -> mint; "فروش" -> Color.rgb(255,111,139); else -> muted })
-    } else { b?.backgroundTintList=android.content.res.ColorStateList.valueOf(Color.rgb(38,61,86)); st?.text="برای مشاهده تحلیل انتخاب کنید"; st?.setTextColor(muted) }
-}
+                    val b=assetButtons[asset]; val st=assetStates[asset]; val aa=assetAnalyses[asset]
+                    val vote=if(aa==null) "بدون سیگنال" else {
+                        val bull=(if(aa.ema20>aa.ema50)1 else 0)+(if(aa.plusDi>aa.minusDi)1 else 0)+(if(aa.rsi>=50.0)1 else 0)
+                        when { bull>=3 -> "خرید"; bull==0 -> "فروش"; else -> "بدون سیگنال" }
+                    }
+                    val col=when(vote) { "خرید" -> Color.rgb(16,105,82); "فروش" -> Color.rgb(112,43,62); else -> Color.rgb(38,61,86) }
+                    b?.backgroundTintList=android.content.res.ColorStateList.valueOf(col)
+                    st?.text=when(vote) { "خرید" -> "لانگ"; "فروش" -> "شورت"; else -> "بدون سیگنال" }
+                    st?.setTextColor(when(vote) { "خرید" -> mint; "فروش" -> Color.rgb(255,111,139); else -> muted })
+                }
                 confidence.text = "قدرت سناریوی فنی: ${strength}% • احتمال برد کالیبره‌شده نیست • مدل AI تأییدنشده"
                 val entry = last.close
                 val isShort = direction == "فروش"
