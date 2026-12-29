@@ -43,3 +43,5 @@ jobs:
 # Rebuild with asset-state dashboard and BTC benchmark chart overlay.
 
 # Rebuild with corrected Nobitex API integration.
+
+# Rebuild with USDT-denominated Nobitex prices and five-second refresh.
