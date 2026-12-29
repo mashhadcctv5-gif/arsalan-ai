@@ -17,6 +17,7 @@ class MainActivity : Activity() {
     private val mint = Color.rgb(47, 218, 174)
     private lateinit var status: TextView
     private lateinit var price: TextView
+    private lateinit var chartTitle: TextView
     private lateinit var chart: CandleChartView
     private lateinit var signal: TextView
     private lateinit var confidence: TextView
@@ -73,7 +74,8 @@ class MainActivity : Activity() {
         root.addView(status)
         root.addView(space(8))
         val chartCard = card()
-        chartCard.addView(label("نمودار بیت‌کوین • 15m", 19f, Color.WHITE, true))
+        chartTitle = label("نمودار بیت‌کوین • 15m", 19f, Color.WHITE, true)
+        chartCard.addView(chartTitle)
         price = label("-- USDT", 25f, Color.WHITE, true)
         chartCard.addView(price)
         chartCard.addView(label("منبع داده و تعداد کندل‌های معتبر", 12f, muted))
@@ -135,11 +137,15 @@ class MainActivity : Activity() {
                 val last = candles.last()
                 status.text = "منبع: ${result.source} • ${candles.size} کندل • ${s} / ${t}"
                 price.text = "${"%,.2f".format(last.close)} USDT"
+                chartTitle.text = "نمودار ${s.removeSuffix("USDT")} • ${t}"
                 chart.setCandles(candles)
-                val direction = if (a.ema20 < a.ema50) "فروش" else "خرید"
+                val bullish = (if (a.ema20 > a.ema50) 1 else 0) + (if (a.plusDi > a.minusDi) 1 else 0) + (if (a.rsi >= 50.0) 1 else 0) + (if (last.close > (a.donchianHigh + a.donchianLow) / 2.0) 1 else 0)
+                val bearish = 4 - bullish
+                val direction = if (bearish > bullish) "فروش" else "خرید"
+                val strength = (50 + kotlin.math.abs(bullish - bearish) * 8 + a.adx.coerceAtMost(40.0) / 10.0).toInt().coerceIn(50, 83)
                 signal.text = "▼  سناریوی ${direction}"
                 signal.setTextColor(if (direction == "فروش") Color.rgb(255, 91, 125) else mint)
-                confidence.text = "مدل AI: در انتظار اعتبارسنجی • موتور محلی فعال"
+                confidence.text = "قدرت سناریوی فنی: ${strength}% • احتمال برد کالیبره‌شده نیست • مدل AI تأییدنشده"
                 val entry = last.close
                 val stop = if (direction == "فروش") entry + 1.5 * a.atr else entry - 1.5 * a.atr
                 val tp1 = if (direction == "فروش") entry - 1.0 * a.atr else entry + a.atr
