@@ -23,6 +23,10 @@ class CandleChartView(context: Context) : View(context) {
     private var visibleCount = 75f
     private var endIndex = 0f
     private var lastTouchX = 0f
+    private val density get() = resources.displayMetrics.density
+    private val scaledDensity get() = resources.displayMetrics.scaledDensity
+    private fun dp(v: Float) = v * density
+    private fun sp(v: Float) = v * scaledDensity
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             visibleCount = (visibleCount / detector.scaleFactor).coerceIn(12f, 450f)
@@ -53,7 +57,7 @@ class CandleChartView(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> if(!scaleDetector.isInProgress) {
                 val dx = event.x-lastTouchX
                 val slot = (width-112f)/visibleCount.coerceAtLeast(1f)
-                endIndex = (endIndex + dx/slot).coerceIn(visibleCount, data.size.toFloat())
+                endIndex = (endIndex - dx/slot).coerceIn(visibleCount.coerceAtMost(data.size.toFloat()), data.size.toFloat())
                 lastTouchX = event.x
                 invalidate()
             }
@@ -64,7 +68,7 @@ class CandleChartView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val left=18f; val right=width-112f; val top=24f; val bottom=height-34f
+        val left=18f; val right=width-dp(96f); val top=24f; val bottom=height-34f
         if(data.size<2 || right<=left || bottom<=top) return
         val end=endIndex.coerceIn(2f,data.size.toFloat()).toInt()
         val count=visibleCount.toInt().coerceIn(2,data.size)
@@ -84,8 +88,8 @@ class CandleChartView(context: Context) : View(context) {
             val yy=top+(bottom-top)*i/6f
             canvas.drawLine(left,yy,right,yy,paint)
             val value=ceiling-range*i/6.0
-            paint.color=Color.rgb(151,169,191); paint.textSize=11f
-            canvas.drawText("%,.2f".format(value),right+7f,yy+4f,paint)
+            paint.color=Color.rgb(210,222,238); paint.textSize=sp(13f)
+            canvas.drawText("%,.2f".format(value),right+dp(7f),yy+sp(4f),paint)
             paint.color=Color.rgb(38,53,73)
         }
         val slot=(right-left)/shown.size
@@ -93,11 +97,11 @@ class CandleChartView(context: Context) : View(context) {
             val x=left+slot*(i+.5f)
             val up=c.close>=c.open
             paint.color=if(up) Color.rgb(38,205,157) else Color.rgb(245,91,123)
-            paint.strokeWidth=max(1.2f,slot*.12f); paint.pathEffect=null
+            paint.strokeWidth=max(dp(1.2f),slot*.12f); paint.pathEffect=null
             canvas.drawLine(x,y(c.high),x,y(c.low),paint)
             val bodyTop=min(y(c.open),y(c.close)); val bodyBottom=max(y(c.open),y(c.close))
-            val bodyW=max(2.4f,slot*.66f)
-            canvas.drawRect(x-bodyW/2,bodyTop,x+bodyW/2,max(bodyTop+2f,bodyBottom),paint)
+            val bodyW=max(dp(2.4f),slot*.66f)
+            canvas.drawRect(x-bodyW/2,bodyTop,x+bodyW/2,max(bodyTop+dp(2f),bodyBottom),paint)
         }
         // BTC benchmark is rebased to the selected asset's price range, so it never distorts candle scaling.
         if(referenceData.size>1) {
@@ -112,26 +116,26 @@ class CandleChartView(context: Context) : View(context) {
                 val pct=c.close/base-1.0
                 val mapped=(first+last)/2.0 + pct*scale
                 val xx=left+(right-left)*i/(refs.size-1).toFloat()
-                val yy=y(mapped.coerceIn(floor,ceiling))
+                val yy=(y(mapped.coerceIn(floor,ceiling))-dp(18f)).coerceIn(top+dp(5f),bottom-dp(5f))
                 if(i==0) path.moveTo(xx,yy) else path.lineTo(xx,yy)
             }
-            paint.color=Color.argb(115,244,205,92); paint.strokeWidth=2f
+            paint.color=Color.argb(115,244,205,92); paint.strokeWidth=dp(2f)
             paint.style=Paint.Style.STROKE; paint.pathEffect=null; canvas.drawPath(path,paint); paint.style=Paint.Style.FILL
         }
         drawLevel(canvas,left,right,::y,entry,Color.rgb(100,177,255),"ورود")
         drawLevel(canvas,left,right,::y,stop,Color.rgb(245,91,123),"حد ضرر")
         drawLevel(canvas,left,right,::y,target1,Color.rgb(47,218,174),"هدف ۱")
         drawLevel(canvas,left,right,::y,target2,Color.rgb(47,218,174),"هدف ۲")
-        paint.color=Color.rgb(151,169,191); paint.textSize=10f
-        canvas.drawText("برای زوم دو انگشت و برای جابه‌جایی یک انگشت را بکشید",left,bottom+24f,paint)
+        paint.color=Color.rgb(190,205,224); paint.textSize=sp(11f)
+        canvas.drawText("برای زوم دو انگشت و برای جابه‌جایی یک انگشت را بکشید",left,bottom+dp(24f),paint)
     }
 
     private fun drawLevel(canvas:Canvas,left:Float,right:Float,yFn:(Double)->Float,value:Double?,color:Int,title:String) {
         if(value==null || !value.isFinite()) return
         val yy=yFn(value)
-        paint.color=color; paint.strokeWidth=1.8f; paint.pathEffect=DashPathEffect(floatArrayOf(3f,6f),0f)
+        paint.color=color; paint.strokeWidth=dp(1.8f); paint.pathEffect=DashPathEffect(floatArrayOf(dp(3f),dp(6f)),0f)
         canvas.drawLine(left,yy,right,yy,paint)
-        paint.pathEffect=null; paint.textSize=10f; paint.typeface=android.graphics.Typeface.DEFAULT_BOLD
-        canvas.drawText("$title  ${"%.2f".format(value)}",right+4f,(yy-5f).coerceAtLeast(12f),paint)
+        paint.pathEffect=null; paint.textSize=sp(11f); paint.typeface=android.graphics.Typeface.DEFAULT_BOLD
+        canvas.drawText("$title  ${"%.2f".format(value)}",right+4f,(yy-dp(5f)).coerceAtLeast(dp(14f)),paint)
     }
 }
