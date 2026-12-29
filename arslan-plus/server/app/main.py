@@ -168,9 +168,10 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
             ]
             if not page_rows:
                 break
+            previous_count = len(collected)
             for row in page_rows:
                 collected[int(row["timestamp"])] = row
-            if len(page_rows) < page_size:
+            if len(collected) == previous_count or len(page_rows) < page_size:
                 break
     rows = [collected[t] for t in sorted(collected)]
     if timeframe == "1w":
