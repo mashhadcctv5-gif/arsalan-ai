@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -26,7 +26,7 @@ BINANCE_URL = "https://api.binance.com/api/v3/klines"
 BINANCE_DATA_URL = "https://data-api.binance.vision/api/v3/klines"
 NOBITEX_URL = "https://apiv2.nobitex.ir/market/udf/history"
 TIMEFRAMES = {"5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1w"}
-NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D"}
+NOBITEX_RESOLUTION = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D", "1w": "D"}
 INTERVAL_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000, "1w": 604_800_000}
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{5,20}$")
 ACTIVE_SYMBOLS = ("BTCUSDT", "DOGEUSDT", "ZECUSDT", "PEPEUSDT")
@@ -59,7 +59,23 @@ def _validate_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return clean
 
 
+def _current_candle_open_ms(timeframe: str, now_ms: int | None = None) -> int:
+    now_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+    if timeframe == "1w":
+        now = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
+        monday = now.date() - timedelta(days=now.weekday())
+        return int(datetime(monday.year, monday.month, monday.day, tzinfo=timezone.utc).timestamp() * 1000)
+    interval_ms = INTERVAL_MS[timeframe]
+    return (now_ms // interval_ms) * interval_ms
+
+
+def _closed_candles(rows: list[dict[str, Any]], timeframe: str) -> list[dict[str, Any]]:
+    current_open = _current_candle_open_ms(timeframe)
+    return _validate_candles([row for row in rows if int(row["timestamp"]) < current_open])
+
+
 async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any]]:
+    timeframe = interval
     params = {"symbol": symbol, "interval": interval, "limit": limit}
     errors = []
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -70,7 +86,7 @@ async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any
                 payload = response.json()
                 rows = [{"timestamp": int(x[0]), "open": x[1], "high": x[2],
                          "low": x[3], "close": x[4], "volume": x[5]} for x in payload]
-                return _validate_candles(rows)
+                return _closed_candles(rows, timeframe)
             except Exception as exc:
                 errors.append(f"{endpoint}: {type(exc).__name__}: {str(exc)[:180]}")
     raise RuntimeError("Binance endpoints unavailable: " + " | ".join(errors))
@@ -79,8 +95,8 @@ async def _binance(symbol: str, interval: str, limit: int) -> list[dict[str, Any
 async def _binance_history(symbol: str, timeframe: str, days: int) -> list[dict[str, Any]]:
     interval_ms = INTERVAL_MS[timeframe]
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    # Exclude the currently forming candle to avoid look-ahead from incomplete OHLCV.
-    end_ms = (now_ms // interval_ms) * interval_ms - 1
+    # Use exchange-aligned weekly boundaries and exclude every forming candle.
+    end_ms = _current_candle_open_ms(timeframe, now_ms) - 1
     start_ms = end_ms - days * 86_400_000
     expected = days * 86_400_000 // interval_ms
     if expected > 50_000:
@@ -109,7 +125,7 @@ async def _binance_history(symbol: str, timeframe: str, days: int) -> list[dict[
                         break
                     cursor = next_cursor
                 unique = {int(row["timestamp"]): row for row in rows}
-                return _validate_candles([unique[t] for t in sorted(unique)])
+                return _closed_candles([unique[t] for t in sorted(unique)], timeframe)
             except Exception as exc:
                 errors.append(f"{endpoint}: {type(exc).__name__}: {str(exc)[:180]}")
     raise RuntimeError("Binance historical endpoints unavailable: " + " | ".join(errors))
@@ -120,8 +136,12 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
     if resolution is None:
         raise ValueError(f"Nobitex fallback does not support timeframe {timeframe}")
     now = int(datetime.now(timezone.utc).timestamp())
+    countback = min(limit * 7 + 7, 50_000) if timeframe == "1w" else limit
     async with httpx.AsyncClient(timeout=12.0) as client:
-        response = await client.get(NOBITEX_URL, params={"symbol": symbol, "resolution": resolution, "to": now, "countback": limit})
+        response = await client.get(
+            NOBITEX_URL,
+            params={"symbol": symbol, "resolution": resolution, "to": now, "countback": countback},
+        )
         response.raise_for_status()
         payload = response.json()
     if payload.get("s") != "ok":
@@ -131,8 +151,31 @@ async def _nobitex(symbol: str, timeframe: str, limit: int) -> list[dict[str, An
         raise ValueError("Nobitex response is missing OHLCV fields")
     if len({len(payload[k]) for k in keys}) != 1:
         raise ValueError("Nobitex OHLCV arrays have different lengths")
-    rows = [{"timestamp": int(payload["t"][i]) * 1000, "open": payload["o"][i], "high": payload["h"][i], "low": payload["l"][i], "close": payload["c"][i], "volume": payload["v"][i]} for i in range(len(payload["t"]))]
-    return _validate_candles(rows)
+    rows = [
+        {"timestamp": int(payload["t"][i]) * 1000, "open": payload["o"][i],
+         "high": payload["h"][i], "low": payload["l"][i],
+         "close": payload["c"][i], "volume": payload["v"][i]}
+        for i in range(len(payload["t"]))
+    ]
+    if timeframe == "1w":
+        weekly: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            dt = datetime.fromtimestamp(int(row["timestamp"]) / 1000, tz=timezone.utc)
+            monday = dt.date() - timedelta(days=dt.weekday())
+            bucket = int(datetime(monday.year, monday.month, monday.day, tzinfo=timezone.utc).timestamp() * 1000)
+            if bucket not in weekly:
+                weekly[bucket] = {
+                    "timestamp": bucket, "open": row["open"], "high": row["high"],
+                    "low": row["low"], "close": row["close"], "volume": row["volume"],
+                }
+            else:
+                bar = weekly[bucket]
+                bar["high"] = max(float(bar["high"]), float(row["high"]))
+                bar["low"] = min(float(bar["low"]), float(row["low"]))
+                bar["close"] = row["close"]
+                bar["volume"] = float(bar["volume"]) + float(row["volume"])
+        rows = [weekly[key] for key in sorted(weekly)]
+    return _closed_candles(rows, timeframe)
 
 
 def _ema(values: list[float], period: int) -> list[float | None]:
