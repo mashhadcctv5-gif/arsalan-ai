@@ -26,6 +26,8 @@ class MainActivity : Activity() {
     private lateinit var indicators: TextView
     private lateinit var details: TextView
     private lateinit var refresh: Button
+    private val assetButtons = mutableMapOf<String, Button>()
+    private val assetStates = mutableMapOf<String, TextView>()
     private lateinit var symbol: String
     private lateinit var interval: String
     private var candles: List<Candle> = emptyList()
@@ -48,12 +50,12 @@ class MainActivity : Activity() {
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("BTC", "DOGE", "PEPE", "ZEC").forEachIndexed { i, a ->
-            val b = Button(this).apply {
-                text = a; textSize = 14f; isAllCaps = false
-                setTextColor(Color.WHITE); setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(102, 43, 62)))
-                setOnClickListener { symbol = a + "USDT"; loadMarket() }
-            }
-            (if (i < 2) row1 else row2).addView(b, LinearLayout.LayoutParams(0, dp(58), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
+            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(7),dp(6),dp(7),dp(6)); background = android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(14).toFloat(); setColor(panel); setStroke(dp(1),Color.rgb(43,60,82)) } }
+            val b = Button(this).apply { text=a; textSize=16f; isAllCaps=false; setTextColor(Color.WHITE); setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(38,61,86))); setOnClickListener { symbol=a+"USDT"; loadMarket() } }
+            val st = label("بدون سیگنال",12f,muted)
+            assetButtons[a]=b; assetStates[a]=st
+            box.addView(b,LinearLayout.LayoutParams(-1,dp(54))); box.addView(st)
+            (if(i<2) row1 else row2).addView(box,LinearLayout.LayoutParams(0,dp(92),1f).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) })
         }
         root.addView(row1); root.addView(row2)
         val selectors = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -80,7 +82,7 @@ class MainActivity : Activity() {
         chartCard.addView(price)
         chartCard.addView(label("منبع داده و تعداد کندل‌های معتبر", 12f, muted))
         chart = CandleChartView(this).apply { setBackgroundColor(panel) }
-        chartCard.addView(chart, LinearLayout.LayoutParams(-1, dp(300)).apply { topMargin = dp(12) })
+        chartCard.addView(chart, LinearLayout.LayoutParams(-1, dp(390)).apply { topMargin = dp(12) })
         root.addView(chartCard)
         root.addView(space(12))
         val decision = card().apply { setBackgroundColor(Color.rgb(9, 55, 53)); setBackgroundResource(android.R.drawable.dialog_holo_light_frame) }
@@ -129,6 +131,7 @@ class MainActivity : Activity() {
         symbol = s; interval = t
         worker.execute {
             val result = MarketEngine.load(this, s, t)
+            val reference = if(s=="BTCUSDT") result else MarketEngine.load(this,"BTCUSDT",t)
             val a = if (result.candles.isNotEmpty()) LocalModel.analyze(result.candles) else null
             runOnUiThread {
                 refresh.isEnabled = true
@@ -139,17 +142,28 @@ class MainActivity : Activity() {
                 price.text = "${"%,.2f".format(last.close)} USDT"
                 chartTitle.text = "نمودار ${s.removeSuffix("USDT")} • ${t}"
                 chart.setCandles(candles)
+                chart.setReferenceCandles(if(s=="BTCUSDT") emptyList() else reference.candles)
                 val bullish = (if (a.ema20 > a.ema50) 1 else 0) + (if (a.plusDi > a.minusDi) 1 else 0) + (if (a.rsi >= 50.0) 1 else 0) + (if (last.close > (a.donchianHigh + a.donchianLow) / 2.0) 1 else 0)
                 val bearish = 4 - bullish
-                val direction = if (bearish > bullish) "فروش" else "خرید"
-                val strength = (50 + kotlin.math.abs(bullish - bearish) * 8 + a.adx.coerceAtMost(40.0) / 10.0).toInt().coerceIn(50, 83)
-                signal.text = "▼  سناریوی ${direction}"
-                signal.setTextColor(if (direction == "فروش") Color.rgb(255, 91, 125) else mint)
+                val direction = when { bullish >= 3 -> "خرید"; bearish >= 3 -> "فروش"; else -> "بدون سیگنال" }
+val strength = (50 + kotlin.math.abs(bullish - bearish) * 8 + a.adx.coerceAtMost(40.0) / 10.0).toInt().coerceIn(50, 83)
+signal.text = when(direction) { "خرید" -> "▲  خرید"; "فروش" -> "▼  فروش"; else -> "—  بدون سیگنال" }
+signal.setTextColor(when(direction) { "خرید" -> mint; "فروش" -> Color.rgb(255,91,125); else -> muted })
+listOf("BTC","DOGE","PEPE","ZEC").forEach { asset ->
+    val b=assetButtons[asset]; val st=assetStates[asset]
+    if(asset==s.removeSuffix("USDT")) {
+        val col=when(direction) { "خرید" -> Color.rgb(16,105,82); "فروش" -> Color.rgb(112,43,62); else -> Color.rgb(38,61,86) }
+        b?.backgroundTintList=android.content.res.ColorStateList.valueOf(col)
+        st?.text=when(direction) { "خرید" -> "لانگ • ${strength}%"; "فروش" -> "شورت • ${strength}%"; else -> "بدون سیگنال" }
+        st?.setTextColor(when(direction) { "خرید" -> mint; "فروش" -> Color.rgb(255,111,139); else -> muted })
+    } else { b?.backgroundTintList=android.content.res.ColorStateList.valueOf(Color.rgb(38,61,86)); st?.text="برای مشاهده تحلیل انتخاب کنید"; st?.setTextColor(muted) }
+}
                 confidence.text = "قدرت سناریوی فنی: ${strength}% • احتمال برد کالیبره‌شده نیست • مدل AI تأییدنشده"
                 val entry = last.close
-                val stop = if (direction == "فروش") entry + 1.5 * a.atr else entry - 1.5 * a.atr
-                val tp1 = if (direction == "فروش") entry - 1.0 * a.atr else entry + a.atr
-                val tp2 = if (direction == "فروش") entry - 2.0 * a.atr else entry + 2.0 * a.atr
+                val isShort = direction == "فروش"
+                val stop = if (isShort) entry + 1.5 * a.atr else entry - 1.5 * a.atr
+                val tp1 = if (isShort) entry - 1.0 * a.atr else entry + a.atr
+                val tp2 = if (isShort) entry - 2.0 * a.atr else entry + 2.0 * a.atr
                 levels.text = "ورود مرجع\n${"%,.2f".format(entry)}\nحد ضرر\n${"%,.2f".format(stop)}"
                 targets.text = "تارگت محلی ۱\n${"%,.2f".format(tp1)}\nتارگت محلی ۲\n${"%,.2f".format(tp2)}"
                 chart.setLevels(entry, stop, tp1, tp2)
