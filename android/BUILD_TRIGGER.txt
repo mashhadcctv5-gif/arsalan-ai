@@ -1,1 +1,2 @@
 ARSLAN PLUS 3 isolated APK build trigger. Package ID: com.arsalan.plus3. This file is intentionally scoped to the Plus 3 branch only.
+Build workflow retrigger after Android SDK setup correction.
